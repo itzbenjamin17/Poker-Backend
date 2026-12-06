@@ -122,7 +122,7 @@ final class ShowdownResolver {
     private static Map<String, Integer> refundUncalledChips(
             Map<String, Integer> uncalledByPlayer, List<Player> players) {
         Map<String, Player> playersById = players.stream()
-                .collect(Collectors.toMap(Player::getPlayerId, Function.identity(), (first, second) -> first));
+                .collect(Collectors.toMap(Player::getPlayerId, Function.identity(), (first, _) -> first));
         Map<String, Integer> refunds = new HashMap<>();
 
         for (Map.Entry<String, Integer> entry : uncalledByPlayer.entrySet()) {

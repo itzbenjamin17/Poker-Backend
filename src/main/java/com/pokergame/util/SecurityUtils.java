@@ -39,14 +39,12 @@ public final class SecurityUtils {
      * @return resolved PlayerPrincipal, or null if unresolvable
      */
     public static PlayerPrincipal getPlayerOrNull(Principal principal) {
-        if (principal instanceof PlayerPrincipal playerPrincipal) {
-            return playerPrincipal;
-        }
-        if (principal instanceof Authentication authentication
-                && authentication.getPrincipal() instanceof PlayerPrincipal playerPrincipal) {
-            return playerPrincipal;
-        }
-        return null;
+        return switch (principal) {
+            case PlayerPrincipal playerPrincipal -> playerPrincipal;
+            case Authentication authentication
+                    when authentication.getPrincipal() instanceof PlayerPrincipal playerPrincipal -> playerPrincipal;
+            case null, default -> null;
+        };
     }
 
     /**

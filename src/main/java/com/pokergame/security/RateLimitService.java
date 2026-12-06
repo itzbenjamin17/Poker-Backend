@@ -212,7 +212,7 @@ public class RateLimitService {
 
     private Bucket touch(ConcurrentMap<String, TrackedBucket> buckets, String key, Bandwidth limit) {
         long now = clock.millis();
-        return buckets.compute(key, (k, existing) -> {
+        return buckets.compute(key, (_, existing) -> {
             if (existing == null) {
                 Bucket bucket = Bucket.builder()
                         .addLimit(limit)

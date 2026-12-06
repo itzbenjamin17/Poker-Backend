@@ -311,7 +311,7 @@ public final class DurableMutationAspect {
     }
 
     private boolean shouldCompact(String roomId) {
-        int records = recordsSinceCompaction.computeIfAbsent(roomId, ignored -> new AtomicInteger())
+        int records = recordsSinceCompaction.computeIfAbsent(roomId, _ -> new AtomicInteger())
                 .addAndGet(WAL_RECORDS_PER_SAVE);
         return records >= properties.compactAfterRecords()
                 || store.walSize(roomId) >= properties.compactAfterBytes();

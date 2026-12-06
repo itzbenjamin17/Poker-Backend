@@ -147,8 +147,6 @@ public class WebSocketAuthInterceptor implements ChannelInterceptor {
                 if (principal != null) {
                     return principal;
                 }
-            } else if (userAttr instanceof PlayerPrincipal pp) {
-                return pp;
             }
             Object playerAttr = sessionAttributes.get("playerPrincipal");
             if (playerAttr instanceof PlayerPrincipal pp) {
@@ -168,7 +166,7 @@ public class WebSocketAuthInterceptor implements ChannelInterceptor {
         try {
             String decoded = URLDecoder.decode(destinationRoomId, StandardCharsets.UTF_8);
             return principal.roomId().equals(decoded);
-        } catch (Exception ignored) {
+        } catch (Exception _) {
             return false;
         }
     }

@@ -146,42 +146,36 @@ public class WebSocketExceptionHandler {
     }
 
     private boolean isValidationOrConversionFailure(Throwable throwable) {
-        return throwable instanceof MessageConversionException
-                || throwable instanceof org.springframework.messaging.handler.annotation.support.MethodArgumentNotValidException
-                || throwable instanceof org.springframework.web.bind.MethodArgumentNotValidException
-                || throwable instanceof BindException
-                || throwable instanceof ValidationException
-                || throwable instanceof MethodValidationException
-                || throwable instanceof JacksonException;
+        return switch (throwable) {
+            case MessageConversionException _,
+                 org.springframework.messaging.handler.annotation.support.MethodArgumentNotValidException _,
+                 org.springframework.web.bind.MethodArgumentNotValidException _,
+                 BindException _,
+                 ValidationException _,
+                 MethodValidationException _,
+                 JacksonException _ -> true;
+            case null, default -> false;
+        };
     }
 
     private String extractValidationMessage(Throwable throwable) {
-        if (throwable instanceof org.springframework.messaging.handler.annotation.support.MethodArgumentNotValidException e) {
-            if (e.getBindingResult() != null && e.getBindingResult().getFieldError() != null) {
-                return e.getBindingResult().getFieldError().getDefaultMessage();
-            }
-        }
-        if (throwable instanceof org.springframework.web.bind.MethodArgumentNotValidException e) {
-            if (e.getBindingResult() != null && e.getBindingResult().getFieldError() != null) {
-                return e.getBindingResult().getFieldError().getDefaultMessage();
-            }
-        }
-        if (throwable instanceof BindException e) {
-            if (e.getFieldError() != null) {
-                return e.getFieldError().getDefaultMessage();
-            }
-        }
-        if (throwable instanceof ConstraintViolationException e) {
-            if (e.getConstraintViolations() != null && !e.getConstraintViolations().isEmpty()) {
-                return e.getConstraintViolations().iterator().next().getMessage();
-            }
-        }
-        if (throwable instanceof MethodValidationException e) {
-            if (e.getAllErrors() != null && !e.getAllErrors().isEmpty()) {
-                return e.getAllErrors().get(0).getDefaultMessage();
-            }
-        }
-        return null;
+        return switch (throwable) {
+            case org.springframework.messaging.handler.annotation.support.MethodArgumentNotValidException e
+                    when e.getBindingResult() != null && e.getBindingResult().getFieldError() != null ->
+                    e.getBindingResult().getFieldError().getDefaultMessage();
+            case org.springframework.web.bind.MethodArgumentNotValidException e
+                    when e.getBindingResult() != null && e.getBindingResult().getFieldError() != null ->
+                    e.getBindingResult().getFieldError().getDefaultMessage();
+            case BindException e when e.getFieldError() != null ->
+                    e.getFieldError().getDefaultMessage();
+            case ConstraintViolationException e
+                    when e.getConstraintViolations() != null && !e.getConstraintViolations().isEmpty() ->
+                    e.getConstraintViolations().iterator().next().getMessage();
+            case MethodValidationException e
+                    when e.getAllErrors() != null && !e.getAllErrors().isEmpty() ->
+                    e.getAllErrors().getFirst().getDefaultMessage();
+            case null, default -> null;
+        };
     }
 
     // Recovers the requested action from the original frame without guessing from exception text.
@@ -196,7 +190,7 @@ public class WebSocketExceptionHandler {
             Map<?, ?> fields = objectMapper.readValue(json, Map.class);
             Object value = fields.get("action");
             return value instanceof String action ? PlayerAction.valueOf(action) : null;
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException _) {
             return null;
         }
     }
@@ -227,7 +221,7 @@ public class WebSocketExceptionHandler {
     }
 
     private static <T extends Throwable> T findCause(List<Throwable> causes, Class<T> type) {
-        return findCause(causes, type, ignored -> true);
+        return findCause(causes, type, _ -> true);
     }
 
     private static <T extends Throwable> T findCause(

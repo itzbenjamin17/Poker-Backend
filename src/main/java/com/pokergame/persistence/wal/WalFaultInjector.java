@@ -12,7 +12,7 @@ public interface WalFaultInjector {
     /**
      * A version that does nothing. This is what we use in production when real players are playing.
      */
-    WalFaultInjector NONE = (point, roomId) -> { };
+    WalFaultInjector NONE = (_, _) -> { };
 
     /**
      * Trigger a crash or error if we are running a test and want to simulate a failure right now.

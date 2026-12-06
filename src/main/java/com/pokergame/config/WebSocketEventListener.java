@@ -475,7 +475,7 @@ public class WebSocketEventListener {
         String compositeName = playerKey(principal);
         // Get the set of active sessions for the user or create a new one if it
         // doesn't exist
-        Set<String> sessions = activeSessionsByUser.computeIfAbsent(compositeName, k -> ConcurrentHashMap.newKeySet());
+        Set<String> sessions = activeSessionsByUser.computeIfAbsent(compositeName, _ -> ConcurrentHashMap.newKeySet());
         // A delayed retirement intent must not let sockets from an older membership
         // keep the replacement connected after its own last socket closes.
         sessions.removeIf(existingSession -> {

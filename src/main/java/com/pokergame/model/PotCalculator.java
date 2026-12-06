@@ -143,7 +143,7 @@ final class PotCalculator {
     /** Indexes seated players by ID for constant-time lookups while slicing pots. */
     private static Map<String, Player> indexPlayersById(List<Player> tablePlayers) {
         return tablePlayers.stream()
-                .collect(Collectors.toMap(Player::getPlayerId, Function.identity(), (first, second) -> first));
+                .collect(Collectors.toMap(Player::getPlayerId, Function.identity(), (first, _) -> first));
     }
 
     /**

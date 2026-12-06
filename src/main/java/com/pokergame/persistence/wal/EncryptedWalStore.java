@@ -335,7 +335,7 @@ public final class EncryptedWalStore {
             try {
                 try {
                     Files.move(wal, quarantinePath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (AtomicMoveNotSupportedException e) {
+                } catch (AtomicMoveNotSupportedException _) {
                     Files.move(wal, quarantinePath, StandardCopyOption.REPLACE_EXISTING);
                 }
                 forceDirectory();
@@ -416,7 +416,7 @@ public final class EncryptedWalStore {
     public long walCount() {
         try (var paths = Files.list(directory)) {
             return paths.filter(EncryptedWalStore::isWalFile).count();
-        } catch (IOException e) {
+        } catch (IOException _) {
             return -1;
         }
     }
@@ -433,7 +433,7 @@ public final class EncryptedWalStore {
         try {
             Path path = walPath(roomId);
             return Files.exists(path) ? Files.size(path) : 0;
-        } catch (IOException e) {
+        } catch (IOException _) {
             // An unreadable file must look "too big" so the size check forces a compaction that replaces it,
             // whereas a bogus size of 0 or -1 would make callers believe the WAL is small and healthy.
             return Long.MAX_VALUE;
@@ -744,7 +744,7 @@ public final class EncryptedWalStore {
             if (Files.deleteIfExists(compactingPath(roomId))) {
                 logger.info("Cleaned up compaction file for room {}", roomId);
             }
-        } catch (IOException ignored) {
+        } catch (IOException _) {
         }
     }
 
@@ -805,10 +805,11 @@ public final class EncryptedWalStore {
         }
 
         private static RecordType from(byte code) {
-            for (RecordType value : values()) {
-                if (value.code == code) return value;
-            }
-            throw new PersistenceException("Unknown WAL record type");
+            return switch (code) {
+                case 1 -> PREPARE;
+                case 2 -> COMMIT;
+                default -> throw new PersistenceException("Unknown WAL record type");
+            };
         }
     }
 
