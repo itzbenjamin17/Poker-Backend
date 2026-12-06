@@ -3,7 +3,7 @@ package com.pokergame.exception;
 /**
  * Exception thrown when a user exceeds the allowed rate limit.
  */
-public class TooManyRequestsException extends PokerException {
+public final class TooManyRequestsException extends PokerException {
     // Seconds until a retry can succeed, or 0 when unknown (no Retry-After header is sent).
     private final long retryAfterSeconds;
 

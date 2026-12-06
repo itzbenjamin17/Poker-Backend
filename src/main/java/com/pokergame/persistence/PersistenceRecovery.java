@@ -129,19 +129,19 @@ public final class PersistenceRecovery implements ApplicationRunner {
             String roomId = recoveredRoom.room().getRoomId();
             try (LockLease _ = roomCoordinator.acquire(roomId)) {
                 try {
-                    RecoveryDecision decision = recoveryHandler.restore(recoveredRoom);
-                    if (decision == RecoveryDecision.DISCARD) {
-                        if (tryDeleteWal(roomId, "discarded by recovery handler")) {
-                            roomsDeleted++;
+                    switch (recoveryHandler.restore(recoveredRoom)) {
+                        case DISCARD -> {
+                            if (tryDeleteWal(roomId, "discarded by recovery handler")) {
+                                roomsDeleted++;
+                            }
                         }
-                    } else if (decision == RecoveryDecision.KEEP) {
-                        roomsRestored++;
-                        if (recoveredRoom.game() != null) {
-                            gamesRestored++;
+                        case KEEP -> {
+                            roomsRestored++;
+                            if (recoveredRoom.game() != null) {
+                                gamesRestored++;
+                            }
+                            logger.debug("Recovered room: roomId={}, hasGame={}", roomId, recoveredRoom.game() != null);
                         }
-                        logger.debug("Recovered room: roomId={}, hasGame={}", roomId, recoveredRoom.game() != null);
-                    } else {
-                        throw new IllegalStateException("Unexpected recovery decision: " + decision);
                     }
                 } catch (Exception e) {
                     logger.error("Failed to recover room {}; quarantining corrupted WAL", roomId, e);

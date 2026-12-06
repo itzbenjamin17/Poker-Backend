@@ -56,7 +56,7 @@ class GameCompletionHandler {
      * @param gameId the unique ID of the game
      */
     void handleGameEnd(String gameId) {
-        handleGameEndInternal(gameId, false, null, List.of(), null);
+        handleGameEndInternal(gameId, SettlementMode.STANDARD);
     }
 
     /**
@@ -69,7 +69,7 @@ class GameCompletionHandler {
      */
     void handleGameEndWithForfeits(
             String gameId, Player forfeitWinner, List<String> forfeitedPlayers, ForfeitReason reason) {
-        handleGameEndInternal(gameId, true, forfeitWinner, List.copyOf(forfeitedPlayers), reason);
+        handleGameEndInternal(gameId, new SettlementMode.Forfeit(forfeitWinner, forfeitedPlayers, reason));
     }
 
     /**
@@ -213,24 +213,23 @@ class GameCompletionHandler {
         activeGames.remove(gameId);
     }
 
-    private void handleGameEndInternal(
-            String gameId,
-            boolean isForfeit,
-            Player forfeitWinner,
-            List<String> forfeitedPlayers,
-            ForfeitReason reason) {
+    private void handleGameEndInternal(String gameId, SettlementMode mode) {
         Game game = activeGames.get(gameId);
         if (game == null) {
             return;
         }
-        if (game.isPausedForDisconnectedSurvivor() && forfeitWinner == null) {
+        if (game.isPausedForDisconnectedSurvivor() && !mode.hasDeclaredWinner()) {
             return;
         }
         if (game.isGameOver() && (game.isFinalPotSettled() || game.isAbandoned())) {
             return;
         }
 
-        Player winner = game.settleGameEnd(forfeitWinner, Set.copyOf(forfeitedPlayers));
+        Player winner = switch (mode) {
+            case SettlementMode.Standard() -> game.settleGameEnd(null, Set.of());
+            case SettlementMode.Forfeit(var forfeitWinner, var forfeitedPlayers, _) ->
+                    game.settleGameEnd(forfeitWinner, Set.copyOf(forfeitedPlayers));
+        };
         timerRegistry.cancelAllForGame(gameId, true);
 
         Room room = roomService.getRoom(gameId);
@@ -240,9 +239,14 @@ class GameCompletionHandler {
 
         PublicGameStateResponse event = game.getGameEndResult();
         if (event == null) {
-            event = isForfeit && reason != null
-                    ? gameStateService.advanceRevisionAndBuildForfeitEnd(game, winner, reason, forfeitedPlayers)
-                    : gameStateService.advanceRevisionAndBuildGameEnd(game, winner, isForfeit);
+            event = switch (mode) {
+                case SettlementMode.Standard() ->
+                        gameStateService.advanceRevisionAndBuildGameEnd(game, winner, false);
+                case SettlementMode.Forfeit(_, var forfeitedPlayers, var reason) when reason != null ->
+                        gameStateService.advanceRevisionAndBuildForfeitEnd(game, winner, reason, forfeitedPlayers);
+                case SettlementMode.Forfeit(_, _, _) ->
+                        gameStateService.advanceRevisionAndBuildGameEnd(game, winner, true);
+            };
             game.setGameEndResult(event);
         }
         gameStateService.sendGameEnd(gameId, event);
@@ -254,5 +258,22 @@ class GameCompletionHandler {
                 && result.players().stream().anyMatch(p -> p.name().equals(playerName));
         boolean inGameRoster = game.getPlayers().stream().anyMatch(p -> p.getName().equals(playerName));
         return inFinalState || inGameRoster;
+    }
+
+    private sealed interface SettlementMode permits SettlementMode.Standard, SettlementMode.Forfeit {
+        Standard STANDARD = new Standard();
+
+        default boolean hasDeclaredWinner() {
+            return this instanceof Forfeit(var winner, _, _) && winner != null;
+        }
+
+        record Standard() implements SettlementMode {
+        }
+
+        record Forfeit(Player winner, List<String> forfeitedPlayers, ForfeitReason reason) implements SettlementMode {
+            public Forfeit {
+                forfeitedPlayers = List.copyOf(forfeitedPlayers);
+            }
+        }
     }
 }

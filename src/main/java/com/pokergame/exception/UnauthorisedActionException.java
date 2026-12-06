@@ -4,7 +4,7 @@ package com.pokergame.exception;
  * Exception thrown when an unauthorized action is attempted.
  */
 
-public class UnauthorisedActionException extends ActionFeedbackException {
+public final class UnauthorisedActionException extends ActionFeedbackException {
     /**
      * Creates an exception for an action the current player may not perform.
      *

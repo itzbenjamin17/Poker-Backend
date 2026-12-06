@@ -128,8 +128,10 @@ class GameTimerRegistry {
      */
     void cancelAllForGame(String gameId, boolean keepCleanup) {
         runtimeTasks.forEach((key, registration) -> {
+            boolean isCleanup = key instanceof RuntimeTaskKey.TaskKey(_, var task)
+                    && task == ScheduledGameTask.CLEANUP;
             if (key.roomId().equals(gameId)
-                    && (!keepCleanup || key.task() != ScheduledGameTask.CLEANUP)
+                    && (!keepCleanup || !isCleanup)
                     && runtimeTasks.remove(key, registration)) {
                 registration.cancel();
             }
@@ -182,18 +184,29 @@ class GameTimerRegistry {
         GAME
     }
 
-    // Key identifying one timer slot for a room: exactly one of task or inactivity is set.
-    private record RuntimeTaskKey(String roomId, ScheduledGameTask task, InactivityTimer inactivity) {
+    // Key identifying one timer slot for a room: either a scheduled game task or an inactivity timer.
+    private sealed interface RuntimeTaskKey permits RuntimeTaskKey.TaskKey, RuntimeTaskKey.InactivityKey {
+        String roomId();
+
+        default String name() {
+            return switch (this) {
+                case TaskKey(_, var task) -> task.name();
+                case InactivityKey(_, var inactivity) -> inactivity + "_INACTIVITY";
+            };
+        }
+
         static RuntimeTaskKey forTask(String roomId, ScheduledGameTask task) {
-            return new RuntimeTaskKey(roomId, task, null);
+            return new TaskKey(roomId, task);
         }
 
         static RuntimeTaskKey forInactivity(String roomId, InactivityTimer inactivity) {
-            return new RuntimeTaskKey(roomId, null, inactivity);
+            return new InactivityKey(roomId, inactivity);
         }
 
-        String name() {
-            return task != null ? task.name() : inactivity + "_INACTIVITY";
+        record TaskKey(String roomId, ScheduledGameTask task) implements RuntimeTaskKey {
+        }
+
+        record InactivityKey(String roomId, InactivityTimer inactivity) implements RuntimeTaskKey {
         }
     }
 

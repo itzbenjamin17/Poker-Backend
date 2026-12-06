@@ -4,7 +4,8 @@ package com.pokergame.exception;
  * Exception thrown when a bad request is made.
  */
 
-public class BadRequestException extends ActionFeedbackException {
+public sealed class BadRequestException extends ActionFeedbackException
+        permits InvalidRoomPasswordException {
     /**
      * Creates a client-input exception.
      *

@@ -1,7 +1,8 @@
 package com.pokergame.exception;
 
 /** Domain rejection that can supply stable, concise action feedback. */
-public abstract class ActionFeedbackException extends PokerException {
+public abstract sealed class ActionFeedbackException extends PokerException
+        permits BadRequestException, UnauthorisedActionException {
     private final String actionErrorCode;
     private final String actionErrorMessage;
 

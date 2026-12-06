@@ -52,9 +52,7 @@ public class Game {
     private long stateRevision;
     private boolean gameOver;
     private boolean finalPotSettled;
-    private boolean pausedForDisconnectedSurvivor;
-    private ForfeitReason pendingForfeitReason;
-    private List<String> pendingForfeitedPlayers = List.of();
+    private DisconnectedPause disconnectedPause = DisconnectedPause.NotPaused.INSTANCE;
     private PublicGameStateResponse gameEndResult;
 
     /**
@@ -134,11 +132,9 @@ public class Game {
                 : new HashMap<>();
         this.lastHandPayout = builder.lastHandPayout;
         this.finalPotSettled = builder.finalPotSettled;
-        this.pausedForDisconnectedSurvivor = builder.pausedForDisconnectedSurvivor;
-        this.pendingForfeitReason = builder.pendingForfeitReason;
-        this.pendingForfeitedPlayers = builder.pendingForfeitedPlayers != null
-                ? List.copyOf(builder.pendingForfeitedPlayers)
-                : List.of();
+        this.disconnectedPause = builder.pausedForDisconnectedSurvivor
+                ? new DisconnectedPause.Paused(builder.pendingForfeitReason, builder.pendingForfeitedPlayers)
+                : DisconnectedPause.NotPaused.INSTANCE;
         this.handNumber = builder.handNumber;
         this.stateRevision = builder.stateRevision;
         this.gameEndResult = builder.gameEndResult;
@@ -404,7 +400,7 @@ public class Game {
      * @return outcome describing the resulting gate action
      */
     public ReadyCountdownStartOutcome openOrWaitReadyGate(long deadlineEpochMs) {
-        if (pausedForDisconnectedSurvivor || gameOver) {
+        if (isPausedForDisconnectedSurvivor() || gameOver) {
             return ReadyCountdownStartOutcome.IGNORE;
         }
         if (isGameDecided()) {
@@ -423,7 +419,7 @@ public class Game {
      * @return outcome describing whether the expiration was stale, waiting, or forced ready
      */
     public ReadyCountdownTimeoutOutcome expireReadyCountdown(long expectedDeadlineEpochMs) {
-        return readyGate.expireCountdown(pausedForDisconnectedSurvivor, expectedDeadlineEpochMs, scheduling);
+        return readyGate.expireCountdown(isPausedForDisconnectedSurvivor(), expectedDeadlineEpochMs, scheduling);
     }
 
     /**
@@ -480,7 +476,7 @@ public class Game {
             long expectedHandNumber,
             long expectedTimerVersion) {
         return scheduling.startScheduledTaskIfCurrent(
-                pausedForDisconnectedSurvivor, handNumber, task, expectedRunAtEpochMs, expectedHandNumber, expectedTimerVersion);
+                isPausedForDisconnectedSurvivor(), handNumber, task, expectedRunAtEpochMs, expectedHandNumber, expectedTimerVersion);
     }
 
     /**
@@ -531,11 +527,10 @@ public class Game {
         for (Player leavingPlayer : leavingPlayers) {
             leavingPlayer.setIsOut();
         }
-        this.pausedForDisconnectedSurvivor = true;
-        this.pendingForfeitReason = reason;
-        this.pendingForfeitedPlayers = leavingPlayers.stream()
+        List<String> forfeitedNames = leavingPlayers.stream()
                 .map(Player::getName)
                 .toList();
+        this.disconnectedPause = new DisconnectedPause.Paused(reason, forfeitedNames);
         readyGate.waitForPlayers();
         scheduling.invalidateProgressionTasks();
     }
@@ -544,19 +539,23 @@ public class Game {
      * Clears the disconnected-survivor pause once the remaining contender reconnects or forfeit settlement proceeds.
      */
     public void clearPausedForDisconnectedSurvivor() {
-        this.pausedForDisconnectedSurvivor = false;
-        this.pendingForfeitReason = null;
-        this.pendingForfeitedPlayers = List.of();
+        this.disconnectedPause = DisconnectedPause.NotPaused.INSTANCE;
     }
 
     /** Returns the forfeit reason recorded when the game paused for a disconnected survivor, or {@code null}. */
     public ForfeitReason getPendingForfeitReason() {
-        return pendingForfeitReason;
+        return switch (disconnectedPause) {
+            case DisconnectedPause.NotPaused() -> null;
+            case DisconnectedPause.Paused(var reason, _) -> reason;
+        };
     }
 
     /** Returns the departing player names recorded when the game paused for a disconnected survivor. */
     public List<String> getPendingForfeitedPlayers() {
-        return pendingForfeitedPlayers;
+        return switch (disconnectedPause) {
+            case DisconnectedPause.NotPaused() -> List.of();
+            case DisconnectedPause.Paused(_, var players) -> players;
+        };
     }
 
     /**
@@ -1059,11 +1058,11 @@ public class Game {
     }
 
     public boolean isPausedForDisconnectedSurvivor() {
-        return pausedForDisconnectedSurvivor;
+        return disconnectedPause instanceof DisconnectedPause.Paused;
     }
 
     public boolean isMatchConcluded() {
-        return !pausedForDisconnectedSurvivor && (gameOver || (isHandSettled() && isGameDecided()));
+        return !isPausedForDisconnectedSurvivor() && (gameOver || (isHandSettled() && isGameDecided()));
     }
 
     public boolean isHandInProgress() {
@@ -1342,6 +1341,18 @@ public class Game {
 
         public Game build() {
             return new Game(this);
+        }
+    }
+
+    private sealed interface DisconnectedPause permits DisconnectedPause.NotPaused, DisconnectedPause.Paused {
+        record NotPaused() implements DisconnectedPause {
+            static final NotPaused INSTANCE = new NotPaused();
+        }
+
+        record Paused(ForfeitReason reason, List<String> forfeitedPlayers) implements DisconnectedPause {
+            public Paused {
+                forfeitedPlayers = forfeitedPlayers == null ? List.of() : List.copyOf(forfeitedPlayers);
+            }
         }
     }
 }
