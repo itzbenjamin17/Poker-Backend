@@ -34,7 +34,6 @@ Canonical architecture and domain invariants live in [docs/ai/PROJECT.md](docs/a
 ## Issue Tracker And Domain References
 
 - Domain vocabulary: [GLOSSARY.md](GLOSSARY.md).
-- Delegating to subagents: [docs/agents/roles.md](docs/agents/roles.md).
 - GitHub Issues workflow: [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
 - Triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`; see [docs/agents/triage-labels.md](docs/agents/triage-labels.md).
 - Domain engineering guidance: [docs/agents/domain.md](docs/agents/domain.md).

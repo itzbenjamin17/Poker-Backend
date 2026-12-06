@@ -59,11 +59,6 @@ Desktop.ini
 
 ### Agent task artifacts ###
 .agents/
-!.agents/
-.agents/*
-!.agents/agents/
-.agents/agents/*
-!.agents/agents/*.md
 node_modules/
 /docs/reviews/bug-audit/
 bug-audit/

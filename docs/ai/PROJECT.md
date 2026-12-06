@@ -1,6 +1,6 @@
 # Poker Backend AI Project Context
 
-This is the canonical architecture and runtime-invariant reference for agents. Root [AGENTS.md](../../AGENTS.md), [CLAUDE.md](../../CLAUDE.md), and [GEMINI.md](../../GEMINI.md) point here; review-time standards live in [CODING_STANDARDS.md](../../CODING_STANDARDS.md), domain vocabulary in [GLOSSARY.md](../../GLOSSARY.md), and subagent delegation rules in [docs/agents/roles.md](../agents/roles.md). Read relevant [ADRs](../adr/) before changing architecture and use source/configuration for exact behavior.
+This is the canonical architecture and runtime-invariant reference for agents. Root [AGENTS.md](../../AGENTS.md), [CLAUDE.md](../../CLAUDE.md), and [GEMINI.md](../../GEMINI.md) point here; review-time standards live in [CODING_STANDARDS.md](../../CODING_STANDARDS.md), and domain vocabulary lives in [GLOSSARY.md](../../GLOSSARY.md). Read relevant [ADRs](../adr/) before changing architecture and use source/configuration for exact behavior.
 
 ## Project Overview
 

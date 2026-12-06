@@ -7,7 +7,6 @@ How the engineering skills should consume this repo's domain documentation when 
 - **`GLOSSARY.md`** at the repo root for the canonical ubiquitous language (avoided jargon terms live in `CODING_STANDARDS.md` §Naming And Javadoc).
 - **`AGENTS.md`** and **`CODING_STANDARDS.md`** at the repo root for workflow rules and review standards.
 - **`docs/ai/PROJECT.md`** as the canonical system architecture and runtime invariants context.
-- **`docs/agents/roles.md`** for subagent role and model selection.
 - **`CLAUDE.md`** and **`GEMINI.md`** at the repo root as compatibility entry points.
 - **`docs/adr/`** — read ADRs that touch the area you're about to work in.
 
@@ -23,7 +22,6 @@ Single-context repo:
 ├── GEMINI.md
 ├── GLOSSARY.md
 ├── docs/ai/PROJECT.md
-├── docs/agents/roles.md
 ├── docs/adr/
 │   ├── 0001-encrypted-state-image-wal-with-spring-aop.md
 │   ├── 0002-quarantine-corrupted-wal-during-startup-recovery.md
