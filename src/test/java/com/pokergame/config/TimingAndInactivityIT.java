@@ -16,6 +16,7 @@ import com.pokergame.exception.BadRequestException;
 import com.pokergame.exception.UnauthorisedActionException;
 import com.pokergame.model.Game;
 import com.pokergame.persistence.RoomAggregates;
+import com.pokergame.security.PlayerPrincipal;
 import com.pokergame.service.GameLifecycleService;
 import com.pokergame.service.GameStateService;
 import com.pokergame.service.PlayerActionService;
@@ -42,9 +43,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.messaging.simp.stomp.StompCommand;
+import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.socket.messaging.SessionDisconnectEvent;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -93,6 +98,9 @@ class TimingAndInactivityIT {
 
     @Autowired
     private GameTimingProperties gameTimingProperties;
+
+    @Autowired
+    private RoomTimingProperties roomTimingProperties;
 
     @Autowired
     private MutableClock clock;
@@ -715,6 +723,55 @@ class TimingAndInactivityIT {
             assertThat(response.getBody().gameEnd()).isNotNull();
             assertThat(response.getBody().gameEnd().abandoned()).isTrue();
             assertThat(response.getBody().gameEnd().reason()).isEqualTo("INACTIVITY");
+        }
+    }
+
+    @Nested
+    @DisplayName("Disconnect grace for eliminated spectators")
+    class EliminatedSpectatorDisconnectGraceTests {
+
+        @Test
+        @DisplayName("eliminated spectator disconnected via WebSocket is removed after grace period")
+        void eliminatedSpectatorDisconnectedViaWebSocketIsRemovedAfterGracePeriod() {
+            String roomId = roomFixtures.createAndConnectRoom(
+                    uniqueName("BustedSpectator"), "Host", "Alice", "Bob");
+            lifecycle.createGameFromRoom(roomId);
+            // Finish hand 1 into the 10-minute ready countdown so no 60s turn timer ends the match
+            // before Bob's 120s disconnect grace period expires.
+            playerActionService.processPlayerAction(
+                    roomId, new PlayerActionRequest(PlayerAction.FOLD, 0), currentPlayerName(roomId));
+            playerActionService.processPlayerAction(
+                    roomId, new PlayerActionRequest(PlayerAction.FOLD, 0), currentPlayerName(roomId));
+            runWithRoomLock(roomCoordinator, roomId,
+                    () -> lifecycle.getGame(roomId).findPlayerByName("Bob").setIsOut());
+
+            PlayerPrincipal bob = roomFixtures.principalFor(roomId, "Bob");
+            webSocketEventListener.registerSession(bob, "bob-session-1");
+
+            StompHeaderAccessor disconnectHeaders = StompHeaderAccessor.create(StompCommand.DISCONNECT);
+            disconnectHeaders.setSessionId("bob-session-1");
+            disconnectHeaders.setUser(bob);
+            var disconnectMessage = MessageBuilder.createMessage(new byte[0], disconnectHeaders.getMessageHeaders());
+            webSocketEventListener.handleWebSocketDisconnectListener(
+                    new SessionDisconnectEvent(this, disconnectMessage, "bob-session-1", null));
+
+            long expectedDeadline = clock.millis() + roomTimingProperties.disconnectGracePeriodMs();
+            runWithRoomLock(roomCoordinator, roomId, () -> {
+                assertThat(rooms.getRoom(roomId).hasPlayer("Bob")).isTrue();
+                assertThat(rooms.getRoom(roomId).isPlayerConnected("Bob")).isFalse();
+                assertThat(rooms.getRoom(roomId).getAbsenceDeadline("Bob")).isEqualTo(expectedDeadline);
+                assertThat(lifecycle.getGame(roomId).findPlayerByName("Bob").isDisconnected()).isFalse();
+            });
+
+            clock.setMillis(expectedDeadline);
+            assertThat(taskScheduler.triggerDueTasks(clock.instant())).isPositive();
+
+            runWithRoomLock(roomCoordinator, roomId, () -> {
+                assertThat(rooms.getRoom(roomId).hasPlayer("Bob")).isFalse();
+                assertThat(lifecycle.getGame(roomId).findPlayerByName("Bob")).isNull();
+                assertThat(rooms.getRoom(roomId).hasPlayer("Host")).isTrue();
+                assertThat(rooms.getRoom(roomId).hasPlayer("Alice")).isTrue();
+            });
         }
     }
 

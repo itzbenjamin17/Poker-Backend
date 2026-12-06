@@ -439,18 +439,39 @@ class PlayerDepartureHandler {
     }
 
     private boolean hasDisconnectGraceExpired(Room room, Game game, String playerName, long expectedDeadlineEpochMs) {
-        // A seated game player keeps their disconnect state on the game player. A room member with
-        // no game seat (lobby, or out of the game) keeps it on the room. Once the game is finished,
-        // a seated player with no game deadline falls back to the room's deadline.
+        // An active game player keeps disconnect state on the game player. A room member with no
+        // active game seat (lobby, or out of the game) keeps it on the room, while still honoring
+        // a game deadline recorded before busting or during startup recovery. Once the match is
+        // concluded, a seated player with no game deadline falls back to the room's deadline.
         Player player = game == null ? null : game.findPlayerByName(playerName);
-        boolean disconnected = player == null ? !room.isPlayerConnected(playerName) : player.isDisconnected();
-        if (!disconnected) {
+        if (player == null) {
+            return hasRoomAbsenceExpired(room, playerName, expectedDeadlineEpochMs);
+        }
+        if (player.isOut()) {
+            return hasGameDisconnectExpired(player, expectedDeadlineEpochMs)
+                    || hasRoomAbsenceExpired(room, playerName, expectedDeadlineEpochMs);
+        }
+        if (!player.isDisconnected()) {
             return false;
         }
-        Long deadline = player == null ? room.getAbsenceDeadline(playerName) : player.getDisconnectDeadlineEpochMs();
-        if (deadline == null && player != null && game.isMatchConcluded()) {
+        Long deadline = player.getDisconnectDeadlineEpochMs();
+        if (deadline == null && game.isMatchConcluded()) {
             deadline = room.getAbsenceDeadline(playerName);
         }
+        return isDeadlineExpired(deadline, expectedDeadlineEpochMs);
+    }
+
+    private boolean hasRoomAbsenceExpired(Room room, String playerName, long expectedDeadlineEpochMs) {
+        return !room.isPlayerConnected(playerName)
+                && isDeadlineExpired(room.getAbsenceDeadline(playerName), expectedDeadlineEpochMs);
+    }
+
+    private boolean hasGameDisconnectExpired(Player player, long expectedDeadlineEpochMs) {
+        return player.isDisconnected()
+                && isDeadlineExpired(player.getDisconnectDeadlineEpochMs(), expectedDeadlineEpochMs);
+    }
+
+    private boolean isDeadlineExpired(Long deadline, long expectedDeadlineEpochMs) {
         return deadline != null && deadline == expectedDeadlineEpochMs && clock.millis() >= expectedDeadlineEpochMs;
     }
 }

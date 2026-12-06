@@ -1151,6 +1151,50 @@ class PlayerDepartureHandlerTest {
         }
 
         @Test
+        void removeDisconnectedPlayer_OutPlayerDisconnectedOnRoomOnly_RespectsRoomGraceAndRemovesOnExpiry() {
+            String bustedRoomId = "busted-room-only";
+            Room bustedRoom = new Room(bustedRoomId, "Busted", "Host", 6, 5, 10, 100, null);
+            bustedRoom.addPlayer("Host");
+            bustedRoom.addPlayer("Player2");
+            bustedRoom.addPlayer("Player3");
+            when(roomService.getRoom(bustedRoomId)).thenReturn(bustedRoom);
+
+            long expiredDeadline = BASE_EPOCH_MS - 100;
+            long futureDeadline = BASE_EPOCH_MS + 100;
+            String membershipId = bustedRoom.getMembershipId("Player3");
+
+            withRoomLock(bustedRoomId, () -> {
+                gameLifecycleService.createGameFromRoom(bustedRoomId);
+                Game bustedGame = gameLifecycleService.getGame(bustedRoomId);
+                Player p3 = findGamePlayer(bustedGame, "Player3");
+                setPlayerChips(p3, 0);
+                p3.setIsOut();
+                assertFalse(gameLifecycleService.playerExistsInGame(bustedRoomId, "Player3"));
+                assertFalse(p3.isDisconnected());
+
+                // 1. Reconnected on room (stale timer ignored)
+                bustedRoom.setPlayerConnected("Player3", true);
+                departureHandler.removeDisconnectedPlayer(bustedRoomId, "Player3", membershipId, expiredDeadline);
+                verify(roomService, never()).removeMembers(eq(bustedRoomId), any(), any());
+                assertNotNull(bustedGame.findPlayerByName("Player3"));
+
+                // 2. Grace still active (future deadline ignored)
+                bustedRoom.setPlayerConnected("Player3", false);
+                bustedRoom.setAbsenceDeadline("Player3", futureDeadline);
+                departureHandler.removeDisconnectedPlayer(bustedRoomId, "Player3", membershipId, futureDeadline);
+                verify(roomService, never()).removeMembers(eq(bustedRoomId), any(), any());
+                assertNotNull(bustedGame.findPlayerByName("Player3"));
+
+                // 3. Grace expired on room (removes busted spectator from room and game)
+                bustedRoom.setAbsenceDeadline("Player3", expiredDeadline);
+                departureHandler.removeDisconnectedPlayer(bustedRoomId, "Player3", membershipId, expiredDeadline);
+                verify(roomService).removeMembers(eq(bustedRoomId), eq(List.of("Player3")), any());
+                assertNull(bustedGame.findPlayerByName("Player3"));
+                assertEquals(2, bustedGame.getPlayers().size());
+            });
+        }
+
+        @Test
         void removeDisconnectedPlayer_NullAndLobbyNoOpGuards() {
             withRoomLock(ROOM_ID, () -> {
                 gameLifecycleService.removeDisconnectedPlayer(ROOM_ID, null, "membership", 1L);
