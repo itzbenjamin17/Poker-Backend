@@ -6,18 +6,18 @@ import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanPostProcessor;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.scheduling.concurrent.SimpleAsyncTaskScheduler;
 
 /**
- * A {@link ThreadPoolTaskScheduler} that keeps one-shot {@code schedule(Runnable, Instant)} timers in a
+ * A {@link SimpleAsyncTaskScheduler} that keeps one-shot {@code schedule(Runnable, Instant)} timers in a
  * {@link DeterministicTaskScheduler}, so tests run them on the calling thread against a {@link MutableClock}.
  * <p>
- * It stays a {@code ThreadPoolTaskScheduler} because {@code @EnableScheduling} registers fixed-rate and
+ * It stays a {@code SimpleAsyncTaskScheduler} because {@code @EnableScheduling} registers fixed-rate and
  * fixed-delay tasks on the application scheduler, which the deterministic fake does not support; those
- * recurring tasks keep running on the real pool.
+ * recurring tasks keep running on virtual threads.
  * </p>
  */
-public final class ControllableTaskScheduler extends ThreadPoolTaskScheduler {
+public final class ControllableTaskScheduler extends SimpleAsyncTaskScheduler {
 
     private final DeterministicTaskScheduler oneShotTasks;
 
@@ -32,7 +32,7 @@ public final class ControllableTaskScheduler extends ThreadPoolTaskScheduler {
 
     /**
      * Creates a post-processor that replaces the application's {@code taskScheduler} bean with a
-     * {@code ControllableTaskScheduler} that has the same pool size, thread prefix and MDC decorator.
+     * {@code ControllableTaskScheduler} using the same virtual-thread, prefix, and MDC settings.
      * Declare it as a {@code static @Bean} method on a {@code @TestConfiguration}.
      *
      * @param clock provider of the test's {@link MutableClock} bean
@@ -42,15 +42,14 @@ public final class ControllableTaskScheduler extends ThreadPoolTaskScheduler {
         return new BeanPostProcessor() {
             @Override
             public Object postProcessAfterInitialization(Object bean, String beanName) {
-                if (!"taskScheduler".equals(beanName) || !(bean instanceof ThreadPoolTaskScheduler original)) {
+                if (!"taskScheduler".equals(beanName) || !(bean instanceof SimpleAsyncTaskScheduler original)) {
                     return bean;
                 }
-                original.shutdown();
+                original.close();
                 ControllableTaskScheduler scheduler = new ControllableTaskScheduler(clock.getObject());
-                scheduler.setPoolSize(5);
+                scheduler.setVirtualThreads(true);
                 scheduler.setThreadNamePrefix("TaskScheduler-");
                 scheduler.setTaskDecorator(new MdcTaskDecorator());
-                scheduler.initialize();
                 return scheduler;
             }
         };

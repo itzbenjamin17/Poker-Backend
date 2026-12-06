@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -63,10 +64,11 @@ import org.springframework.messaging.Message;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.MessageBuilder;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.scheduling.concurrent.SimpleAsyncTaskScheduler;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.socket.messaging.SessionConnectEvent;
 
 /**
@@ -714,8 +716,10 @@ class PersistenceRestartIT {
     }
 
     private static long countActiveScheduledFutures(ConfigurableApplicationContext context) {
-        ThreadPoolTaskScheduler scheduler = context.getBean("taskScheduler", ThreadPoolTaskScheduler.class);
-        return scheduler.getScheduledThreadPoolExecutor().getQueue().stream()
+        SimpleAsyncTaskScheduler scheduler = context.getBean("taskScheduler", SimpleAsyncTaskScheduler.class);
+        ScheduledThreadPoolExecutor executor =
+                (ScheduledThreadPoolExecutor) ReflectionTestUtils.getField(scheduler, "triggerExecutor");
+        return executor.getQueue().stream()
                 .filter(ScheduledFuture.class::isInstance)
                 .map(ScheduledFuture.class::cast)
                 .filter(future -> !future.isCancelled() && !future.isDone())

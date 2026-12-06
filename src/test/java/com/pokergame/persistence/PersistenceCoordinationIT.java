@@ -56,6 +56,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -79,13 +80,14 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.scheduling.concurrent.SimpleAsyncTaskScheduler;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * Verifies that room mutations saved to the WAL stay coordinated under {@link RoomCoordinator}: a
@@ -167,7 +169,7 @@ class PersistenceCoordinationIT {
 
     @Autowired
     @Qualifier("taskScheduler")
-    private ThreadPoolTaskScheduler taskScheduler;
+    private SimpleAsyncTaskScheduler taskScheduler;
 
     @Autowired
     @Qualifier("pokerPersistenceHealth")
@@ -895,7 +897,9 @@ class PersistenceCoordinationIT {
     }
 
     private long countActiveScheduledFutures() {
-        return taskScheduler.getScheduledThreadPoolExecutor().getQueue().stream()
+        ScheduledThreadPoolExecutor executor =
+                (ScheduledThreadPoolExecutor) ReflectionTestUtils.getField(taskScheduler, "triggerExecutor");
+        return executor.getQueue().stream()
                 .filter(ScheduledFuture.class::isInstance)
                 .map(ScheduledFuture.class::cast)
                 .filter(future -> !future.isCancelled() && !future.isDone())
