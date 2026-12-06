@@ -8,16 +8,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Holds broadcasts and timer registrations in a per-thread queue during a {@link DurableMutation}
+ * Holds broadcasts and timer registrations in a scoped queue during a {@link DurableMutation}
  * so they only run after the room change succeeds and finishes saving to the WAL.
  * <p>
- * Nested calls for the same room share one queue. If the change throws an error, the queue is
- * discarded so half-finished state is never broadcast.
+ * Nested calls for the same room share one queue. If the change throws an error, the scope unbinds
+ * automatically and the queue is discarded so half-finished state is never broadcast.
  * </p>
  */
 public final class PostSaveActions {
     private static final Logger logger = LoggerFactory.getLogger(PostSaveActions.class);
-    private static final ThreadLocal<Context> CURRENT = new ThreadLocal<>();
+    private static final ScopedValue<Context> CURRENT = ScopedValue.newInstance();
 
     private PostSaveActions() {
     }
@@ -35,21 +35,48 @@ public final class PostSaveActions {
      */
     public static void runAfterSave(Runnable action) {
         requireNonNull(action, "action must not be null");
-        Context context = CURRENT.get();
-        if (context == null) {
+        if (!CURRENT.isBound()) {
             runSafely(null, action);
         } else {
-            context.actions().add(action);
+            CURRENT.get().actions().add(action);
         }
     }
 
     /**
-     * Opens a new post-save queue on the current thread for {@code roomId}.
+     * Runs {@code body} with a fresh post-save queue bound for {@code roomId}. When {@code body}
+     * completes normally, the scope unbinds first and every queued action runs in order (logging
+     * individual {@link RuntimeException} failures without skipping remaining actions). If
+     * {@code body} throws, the scope unbinds automatically and queued actions are discarded.
      *
      * @param roomId the room being modified
+     * @param body   the mutation and persistence work to run within the post-save scope
+     * @param <T>    return type of {@code body}
+     * @param <X>    checked or unchecked exception type thrown by {@code body}
+     * @return the value returned by {@code body}
+     * @throws X if {@code body} fails
      */
-    static void begin(String roomId) {
-        CURRENT.set(new Context(roomId, new ArrayList<>()));
+    static <T, X extends Throwable> T runScoped(String roomId, ScopedValue.CallableOp<T, X> body) throws X {
+        requireNonNull(roomId, "roomId must not be null");
+        requireNonNull(body, "body must not be null");
+        Context context = new Context(roomId, new ArrayList<>());
+        T result = ScopedValue.where(CURRENT, context).call(body);
+        for (Runnable action : context.actions()) {
+            runSafely(roomId, action);
+        }
+        return result;
+    }
+
+    /**
+     * Runs {@code body} with a post-save queue bound for {@code roomId} and discards all queued
+     * actions when {@code body} exits. Intended for tests that verify deferral and discard behavior.
+     *
+     * @param roomId the room whose actions are queued
+     * @param body   work to run inside the discarded post-save scope
+     */
+    static void runDiscarded(String roomId, Runnable body) {
+        requireNonNull(roomId, "roomId must not be null");
+        requireNonNull(body, "body must not be null");
+        ScopedValue.where(CURRENT, new Context(roomId, new ArrayList<>())).run(body);
     }
 
     /**
@@ -58,29 +85,7 @@ public final class PostSaveActions {
      * @return the active room ID, or {@code null}
      */
     static String currentRoomId() {
-        Context context = CURRENT.get();
-        return context == null ? null : context.roomId();
-    }
-
-    /**
-     * Clears the current thread's queue and runs each queued action in order.
-     * A failure in one action is logged and does not prevent the remaining actions from running.
-     */
-    static void executeAll() {
-        Context context = CURRENT.get();
-        CURRENT.remove();
-        if (context != null) {
-            for (Runnable action : context.actions()) {
-                runSafely(context.roomId(), action);
-            }
-        }
-    }
-
-    /**
-     * Discards the current thread's queue without running any queued actions.
-     */
-    static void clear() {
-        CURRENT.remove();
+        return CURRENT.isBound() ? CURRENT.get().roomId() : null;
     }
 
     private static void runSafely(String roomId, Runnable action) {

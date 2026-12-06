@@ -132,7 +132,6 @@ public final class DurableMutationAspect {
         }
 
         try (LockLease _ = roomCoordinator.acquire(roomId)) {
-            PostSaveActions.begin(roomId);
             RollbackState beforeMutation = null;
             try {
                 beforeMutation = captureRollbackState(roomId);
@@ -152,21 +151,19 @@ public final class DurableMutationAspect {
                     logStorageUnavailable(roomId, failure);
                 }
             }
-            Object result;
+            WalTransaction preparedTransaction = transaction;
             try {
-                result = joinPoint.proceed();
+                return PostSaveActions.runScoped(roomId, () -> {
+                    Object result = joinPoint.proceed();
+                    captureAndSave(roomId, preparedTransaction);
+                    return result;
+                });
             } catch (Throwable failure) {
-                logger.debug("Durable mutation discarded due to failure: class={} roomId={}", failure.getClass().getSimpleName(), roomId);
-                PostSaveActions.clear();
-                rollbackOrEvictAggregate(roomId, beforeMutation, prepareFailed, transaction != null);
+                logger.debug("Durable mutation discarded due to failure: class={} roomId={}",
+                        failure.getClass().getSimpleName(), roomId);
+                rollbackOrEvictAggregate(roomId, beforeMutation, prepareFailed, preparedTransaction != null);
                 throw failure;
             }
-
-            captureAndSave(roomId, transaction);
-            PostSaveActions.executeAll();
-            return result;
-        } finally {
-            PostSaveActions.clear();
         }
     }
 

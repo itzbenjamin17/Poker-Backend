@@ -51,7 +51,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.spec.SecretKeySpec;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.reflect.MethodSignature;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
@@ -128,11 +127,6 @@ class DurableMutationAspectTest {
         lenient().when(snapshotMapper.serialize(any(RoomSnapshot.class))).thenReturn(new byte[]{1, 2, 3});
     }
 
-    @AfterEach
-    void tearDown() {
-        PostSaveActions.clear();
-    }
-
     @Test
     void nestedMutationCrossRoomBoundaryThrowsPersistenceException() throws Throwable {
         EncryptionKeyring keyring = new EncryptionKeyring("current", Map.of(
@@ -149,15 +143,12 @@ class DurableMutationAspectTest {
         when(joinPoint.getSignature()).thenReturn(signature);
         when(joinPoint.getArgs()).thenReturn(new Object[]{"room-B"});
 
-        PostSaveActions.begin("room-A");
-        try {
+        PostSaveActions.runDiscarded("room-A", () -> {
             PersistenceException ex = assertThrows(PersistenceException.class,
                     () -> aspect.persist(joinPoint));
             assertEquals("Nested durable mutations cannot cross room boundaries", ex.getMessage());
-            verify(joinPoint, never()).proceed();
-        } finally {
-            PostSaveActions.clear();
-        }
+        });
+        verify(joinPoint, never()).proceed();
     }
 
     @Test

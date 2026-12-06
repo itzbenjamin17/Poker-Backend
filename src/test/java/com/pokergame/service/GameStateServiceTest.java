@@ -2120,15 +2120,12 @@ class GameStateServiceTest {
     @EnumSource(DeferredSend.class)
     void sendMethods_AreDeferredUntilThePostSaveQueueRuns(DeferredSend send) {
         lenient().when(roomService.getRoom(GAME_ID)).thenReturn(testRoom);
-        try (PostSaveQueueTestSupport queue = PostSaveQueueTestSupport.open(GAME_ID)) {
+        PostSaveQueueTestSupport.runCommitted(GAME_ID, () -> {
             send.queue(this);
-
             verifyNoInteractions(messagingTemplate);
+        });
 
-            queue.executeAll();
-
-            send.verifyDelivered(messagingTemplate);
-        }
+        send.verifyDelivered(messagingTemplate);
     }
 
     /**
@@ -2138,9 +2135,7 @@ class GameStateServiceTest {
     @EnumSource(DeferredSend.class)
     void sendMethods_AreDiscardedWhenThePostSaveQueueIsCleared(DeferredSend send) {
         lenient().when(roomService.getRoom(GAME_ID)).thenReturn(testRoom);
-        try (PostSaveQueueTestSupport queue = PostSaveQueueTestSupport.open(GAME_ID)) {
-            send.queue(this);
-        }
+        PostSaveQueueTestSupport.runDiscarded(GAME_ID, () -> send.queue(this));
 
         verifyNoInteractions(messagingTemplate);
     }
@@ -2157,14 +2152,12 @@ class GameStateServiceTest {
         List<Card> cardsWhenQueued = List.copyOf(player1.getHoleCards());
         String player1User = "Player1:" + GAME_ID + ":" + testRoom.getMembershipId("Player1");
 
-        try (PostSaveQueueTestSupport queue = PostSaveQueueTestSupport.open(GAME_ID)) {
+        PostSaveQueueTestSupport.runCommitted(GAME_ID, () -> {
             gameStateService.broadcastGameState(testGame);
             player1.addChips(50);
             player1.setHoleCards(List.of());
             testGame.incrementStateRevision();
-
-            queue.executeAll();
-        }
+        });
 
         ArgumentCaptor<PublicGameStateResponse> publicCaptor = ArgumentCaptor.forClass(PublicGameStateResponse.class);
         verify(messagingTemplate).convertAndSend(eq("/game/" + GAME_ID), publicCaptor.capture());
@@ -2184,16 +2177,14 @@ class GameStateServiceTest {
     void broadcastShowdownResults_QueuedPayloadIsFrozenBeforeLaterGameMutations() {
         Player winner = testPlayers.getFirst();
         Game settled = settledGame(GAME_ID, testPlayers, Map.of(winner.getPlayerId(), 50), Set.of(winner.getPlayerId()));
-        long revisionWhenQueued;
 
-        try (PostSaveQueueTestSupport queue = PostSaveQueueTestSupport.open(GAME_ID)) {
+        long revisionWhenQueued = PostSaveQueueTestSupport.runCommitted(GAME_ID, () -> {
             gameStateService.broadcastShowdownResults(settled);
-            revisionWhenQueued = settled.getStateRevision();
+            long revision = settled.getStateRevision();
             winner.addChips(500);
             settled.incrementStateRevision();
-
-            queue.executeAll();
-        }
+            return revision;
+        });
 
         ArgumentCaptor<PublicGameStateResponse> captor = ArgumentCaptor.forClass(PublicGameStateResponse.class);
         verify(messagingTemplate).convertAndSend(eq("/game/" + GAME_ID), captor.capture());
@@ -2208,16 +2199,13 @@ class GameStateServiceTest {
      */
     @Test
     void broadcastGameStateWithAutoAdvance_QueuedPayloadIsFrozenBeforeLaterGameMutations() {
-        long revisionWhenQueued;
-
-        try (PostSaveQueueTestSupport queue = PostSaveQueueTestSupport.open(GAME_ID)) {
+        long revisionWhenQueued = PostSaveQueueTestSupport.runCommitted(GAME_ID, () -> {
             gameStateService.broadcastGameStateWithAutoAdvance(testGame, "Banner");
-            revisionWhenQueued = testGame.getStateRevision();
+            long revision = testGame.getStateRevision();
             testPlayers.getFirst().addChips(500);
             testGame.incrementStateRevision();
-
-            queue.executeAll();
-        }
+            return revision;
+        });
 
         ArgumentCaptor<PublicGameStateResponse> captor = ArgumentCaptor.forClass(PublicGameStateResponse.class);
         verify(messagingTemplate).convertAndSend(eq("/game/" + GAME_ID), captor.capture());
@@ -2235,13 +2223,11 @@ class GameStateServiceTest {
         Player winner = testPlayers.getFirst();
         PublicGameStateResponse built = gameStateService.advanceRevisionAndBuildGameEnd(testGame, winner, false);
 
-        try (PostSaveQueueTestSupport queue = PostSaveQueueTestSupport.open(GAME_ID)) {
+        PostSaveQueueTestSupport.runCommitted(GAME_ID, () -> {
             gameStateService.sendGameEnd(GAME_ID, built);
             winner.addChips(500);
             testGame.incrementStateRevision();
-
-            queue.executeAll();
-        }
+        });
 
         ArgumentCaptor<PublicGameStateResponse> captor = ArgumentCaptor.forClass(PublicGameStateResponse.class);
         verify(messagingTemplate).convertAndSend(eq("/game/" + GAME_ID), captor.capture());
@@ -2259,14 +2245,12 @@ class GameStateServiceTest {
         when(roomService.getRoom(GAME_ID)).thenReturn(testRoom);
         String originalMembership = testRoom.getMembershipId("Player2");
 
-        try (PostSaveQueueTestSupport queue = PostSaveQueueTestSupport.open(GAME_ID)) {
+        PostSaveQueueTestSupport.runCommitted(GAME_ID, () -> {
             gameStateService.sendPrivatePlayerNotification(GAME_ID, "Player2", "Welcome");
             testRoom.removePlayer("Player2");
             String replacementMembership = testRoom.addPlayer("Player2");
             assertNotEquals(originalMembership, replacementMembership);
-
-            queue.executeAll();
-        }
+        });
 
         verify(messagingTemplate).convertAndSendToUser(
                 eq("Player2:" + GAME_ID + ":" + originalMembership), eq("/queue/private"), any(PlayerFeedbackResponse.class));
@@ -2282,12 +2266,10 @@ class GameStateServiceTest {
     void sendActionError_QueuedFeedbackIsDeliveredToTheOriginSessionAfterThePostSaveQueueRuns() {
         PlayerPrincipal origin = new PlayerPrincipal("Player1", GAME_ID, "origin-membership");
 
-        try (PostSaveQueueTestSupport queue = PostSaveQueueTestSupport.open(GAME_ID)) {
+        PostSaveQueueTestSupport.runCommitted(GAME_ID, () -> {
             gameStateService.sendActionError(origin, "MIN_BET", RejectedAction.BET, "Minimum bet is 10");
             verifyNoInteractions(messagingTemplate);
-
-            queue.executeAll();
-        }
+        });
 
         ArgumentCaptor<PlayerFeedbackResponse> captor = ArgumentCaptor.forClass(PlayerFeedbackResponse.class);
         verify(messagingTemplate).convertAndSendToUser(eq(origin.getName()), eq("/queue/private"), captor.capture());

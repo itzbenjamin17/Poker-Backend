@@ -1,36 +1,55 @@
 package com.pokergame.persistence.transaction;
 
+import java.util.function.Supplier;
+
 /**
- * Test-only handle that opens a {@link PostSaveActions} queue on the current thread so tests in
+ * Test-only helper that binds a {@link PostSaveActions} queue for a lexical scope so tests in
  * other packages can observe what a service defers until saving finishes.
  *
- * <p>{@code PostSaveActions.begin}, {@code executeAll}, and {@code clear} are package-private
- * because only {@code DurableMutationAspect} drives the queue in production; this class exposes
- * the same lifecycle to tests. Closing the handle discards any actions that were not run.</p>
+ * <p>{@code PostSaveActions.runScoped} and {@code runDiscarded} are package-private because only
+ * {@code DurableMutationAspect} drives the queue in production; this class exposes the same
+ * lexical lifecycle to tests.</p>
  */
-public final class PostSaveQueueTestSupport implements AutoCloseable {
-    private PostSaveQueueTestSupport(String roomId) {
-        PostSaveActions.begin(roomId);
+public final class PostSaveQueueTestSupport {
+
+    private PostSaveQueueTestSupport() {
     }
 
     /**
-     * Opens a post-save queue for {@code roomId} on the current thread.
+     * Runs {@code body} inside a post-save queue for {@code roomId} and executes all queued
+     * actions in order once {@code body} completes normally.
      *
      * @param roomId the room whose actions are queued
-     * @return a handle that must be closed to discard the queue
+     * @param body   work to execute while actions are deferred
      */
-    public static PostSaveQueueTestSupport open(String roomId) {
-        return new PostSaveQueueTestSupport(roomId);
+    public static void runCommitted(String roomId, Runnable body) {
+        PostSaveActions.runScoped(roomId, () -> {
+            body.run();
+            return null;
+        });
     }
 
-    /** Runs every queued action in order, as a successful commit does. */
-    public void executeAll() {
-        PostSaveActions.executeAll();
+    /**
+     * Runs {@code body} inside a post-save queue for {@code roomId}, executes all queued actions
+     * in order once {@code body} completes normally, and returns {@code body}'s result.
+     *
+     * @param roomId the room whose actions are queued
+     * @param body   work to execute while actions are deferred
+     * @param <T>    return type of {@code body}
+     * @return the value returned by {@code body}
+     */
+    public static <T> T runCommitted(String roomId, Supplier<T> body) {
+        return PostSaveActions.runScoped(roomId, body::get);
     }
 
-    /** Discards the queue without running its actions, as a failed mutation does. */
-    @Override
-    public void close() {
-        PostSaveActions.clear();
+    /**
+     * Runs {@code body} inside a post-save queue for {@code roomId} and discards all queued
+     * actions when {@code body} exits, matching a failed mutation.
+     *
+     * @param roomId the room whose actions are queued
+     * @param body   work to execute while actions are deferred
+     */
+    public static void runDiscarded(String roomId, Runnable body) {
+        PostSaveActions.runDiscarded(roomId, body);
     }
 }
