@@ -1,4 +1,4 @@
-# 0008: Epoch-Deadline Lifecycle Scheduling and Recovery Resumption
+# 0006: Epoch-Deadline Lifecycle Scheduling and Recovery Resumption
 
 We decided to store all game timer deadlines as exact wall-clock timestamps (milliseconds since the Unix epoch) directly on `Game` and `Player`, and have background timer callbacks verify their timer version counter before running so timers can safely resume after a server restart.
 

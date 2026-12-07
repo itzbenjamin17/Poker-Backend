@@ -1,4 +1,4 @@
-# 0005: Authoritative In-Memory Domain Model Without External Database
+# 0003: Authoritative In-Memory Domain Model Without External Database
 
 We keep all active `Room` and `Game` objects in JVM memory—backed only by a per-room encrypted save file (WAL) on disk rather than an external database—because poker tables are temporary and only need to survive a server restart while a match is in progress.
 

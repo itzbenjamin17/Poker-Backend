@@ -1,4 +1,4 @@
-# 0006: Unified Room and Game Identity Lifecycle
+# 0004: Unified Room and Game Identity Lifecycle
 
 We decided that a `Game` reuses the exact same UUID as its `Room` (`gameId` equals `roomId`), sharing the same JWT token and WebSocket topics from lobby creation through the end of the match.
 

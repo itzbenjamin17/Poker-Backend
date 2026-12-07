@@ -1,7 +1,7 @@
-# 0007: Hierarchical Monitor Locking Order for Aggregate Concurrency
+# 0005: Hierarchical Monitor Locking Order for Aggregate Concurrency
 
 > [!NOTE]
-> **Superseded by [ADR-0011](0011-room-coordinator-single-boundary-concurrency.md)**: The four-layer lock hierarchy (`Room Lease -> Player Lease -> Room Monitor -> Game Monitor`) has been replaced by a single per-room lock boundary managed by `RoomCoordinator`. Any remaining `synchronized` blocks during migration must be acquired strictly inside the `RoomCoordinator` lease.
+> **Superseded by [ADR-0007](0007-room-coordinator-single-boundary-concurrency.md)**: The four-layer lock hierarchy (`Room Lease -> Player Lease -> Room Monitor -> Game Monitor`) has been replaced by a single per-room lock boundary managed by `RoomCoordinator`. Any remaining `synchronized` blocks during migration must be acquired strictly inside the `RoomCoordinator` lease.
 
 We originally governed concurrent changes to a `Room` and its `Game` using Java locks acquired in a strict top-down order (`Room` lock before `Game` lock) rather than an actor framework or database transactions.
 
@@ -19,4 +19,4 @@ Requests for the same poker table can arrive at the same time from multiple thre
 ## Consequences
 
 - Prevented deadlocks across concurrent player actions, disconnect handlers, and background timers as long as every code path obeyed the four-level lock order (`Room Lease -> Player Lease -> Room Monitor -> Game Monitor`).
-- Proved difficult to reason about across many classes, which motivated simplifying to the single `RoomCoordinator` boundary in [ADR-0011](0011-room-coordinator-single-boundary-concurrency.md).
+- Proved difficult to reason about across many classes, which motivated simplifying to the single `RoomCoordinator` boundary in [ADR-0007](0007-room-coordinator-single-boundary-concurrency.md).

@@ -60,7 +60,7 @@ The per-task counter on `Game` incremented whenever a `ScheduledGameTask` is sch
 A counter (`1, 2, 3...`) that resets to `1` at the start of each new hand (`handNumber`) and goes up every time a public game broadcast is sent. Clients compare `(handNumber, stateRevision)` so slow REST responses or out-of-order WebSocket messages never overwrite newer table state.
 
 **disconnectGracePeriodMs (disconnect deadline)**:
-The grace window (120 seconds by default) and resulting absolute deadline after a player's last WebSocket session disconnects during which their seat, chips, and cards are held before automatic fold and removal.
+The grace window (120 seconds by default) and resulting absolute deadline after a player's last WebSocket session disconnects during which their seat, chips, and cards are held before automatic fold and removal. A player with several browser tabs open stays connected while any one of them is open; only closing the last one starts the grace window.
 
 ### End-State Flags
 

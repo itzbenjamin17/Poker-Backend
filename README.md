@@ -83,7 +83,7 @@ The engine follows a **Layered Architecture** with explicit concurrency and dura
 
 ## 🛡️ Security & Hardening
 
-- **Session-Bound JWT Identity:** Tokens bind `playerName` (subject), `roomId`, and a unique session `membershipId` ([ADR-0004](docs/adr/0004-stateless-jwt-session-membership-validation.md)), preventing cross-room impersonation and immediately invalidating tokens from vacated or rejoined seats.
+- **Session-Bound JWT Identity:** Tokens bind `playerName` (subject), `roomId`, and a unique session `membershipId` ([ADR-0002](docs/adr/0002-stateless-jwt-session-membership-validation.md)), preventing cross-room impersonation and immediately invalidating tokens from vacated or rejoined seats.
 - **STOMP Destination Authorization:** `WebSocketAuthInterceptor` enforces `/app/` destination prefix whitelisting, room-targeted SEND/SUBSCRIBE authorization, and active membership checks on every frame.
 - **Private User Queues:** Hole cards and player-specific errors are routed exclusively via Spring user destinations (`/user/queue/private` bound to `playerName:roomId:membershipId`), preventing topic eavesdropping.
 - **Rate Limiting:** Bucket4j limits room create/join to 20 requests per minute per client IP and endpoint, wrong join passwords to 10 per 5 minutes per client IP and room, and STOMP gameplay messages to 5 per second per player. REST 429 responses state the real wait and send `Retry-After`.
@@ -207,7 +207,7 @@ docker run --rm -p 8080:8080 --env-file .env poker-backend
 - [Domain Glossary](GLOSSARY.md) — Plain-English definitions of room, game, betting, and recovery terms.
 - [Persistence Operations](docs/persistence-operations.md) — WAL encryption keys, rotation, health checks, and recovery drills.
 - [Backend Logging Guide](docs/ai/LOGGING.md) — MDC correlation, log levels, redaction rules, and diagnostic recipes.
-- [Architecture Decision Records](docs/adr/) — ADRs covering `RoomCoordinator` single-boundary concurrency, encrypted state-image WAL & in-memory rollback, JWT session-membership validation, epoch-deadline scheduling, and multi-session disconnect grace.
+- [Architecture Decision Records](docs/adr/) — ADRs covering `RoomCoordinator` single-boundary concurrency, encrypted state-image WAL, JWT session-membership validation, unified room and game identity, and epoch-deadline scheduling.
 
 ## 🗺️ Future Roadmap
 

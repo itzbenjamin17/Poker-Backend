@@ -24,16 +24,12 @@ Single-context repo:
 ├── docs/ai/PROJECT.md
 ├── docs/adr/
 │   ├── 0001-encrypted-state-image-wal-with-spring-aop.md
-│   ├── 0002-quarantine-corrupted-wal-during-startup-recovery.md
-│   ├── 0003-in-memory-aggregate-rollback-on-mutation-failure.md
-│   ├── 0004-stateless-jwt-session-membership-validation.md
-│   ├── 0005-authoritative-in-memory-domain-model-without-external-database.md
-│   ├── 0006-unified-room-and-game-identity-lifecycle.md
-│   ├── 0007-hierarchical-monitor-locking-order.md
-│   ├── 0008-epoch-deadline-lifecycle-scheduling.md
-│   ├── 0009-multi-session-disconnect-grace-period.md
-│   ├── 0010-room-lifecycle-notifications-via-application-events.md
-│   └── 0011-room-coordinator-single-boundary-concurrency.md
+│   ├── 0002-stateless-jwt-session-membership-validation.md
+│   ├── 0003-authoritative-in-memory-domain-model-without-external-database.md
+│   ├── 0004-unified-room-and-game-identity-lifecycle.md
+│   ├── 0005-hierarchical-monitor-locking-order.md
+│   ├── 0006-epoch-deadline-lifecycle-scheduling.md
+│   └── 0007-room-coordinator-single-boundary-concurrency.md
 └── src/
 ```
 
@@ -47,4 +43,4 @@ If the concept you need isn't in the glossary yet, that's a signal — either yo
 
 If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
 
-> _Contradicts ADR-0002 (quarantine corrupted wal during startup recovery) — but worth reopening because…_
+> _Contradicts ADR-0003 (authoritative in-memory domain model without external database) — but worth reopening because…_

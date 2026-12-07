@@ -1,4 +1,4 @@
-# 0004: Stateless JWT Session Membership Validation via Nonce (Number only used once)
+# 0002: Stateless JWT Session Membership Validation via Nonce (Number only used once)
 
 We decided to generate a unique `membershipId` pass whenever a player joins a room, embed it in their JWT token, and check it against the `Room`'s current member list on every secured HTTP request and WebSocket message.
 

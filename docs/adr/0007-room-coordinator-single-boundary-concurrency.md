@@ -1,12 +1,12 @@
-# 0011: RoomCoordinator Single-Boundary Concurrency Model
+# 0007: RoomCoordinator Single-Boundary Concurrency Model
 
-**Status**: Accepted (Supersedes [ADR-0007](0007-hierarchical-monitor-locking-order.md))
+**Status**: Accepted (Supersedes [ADR-0005](0005-hierarchical-monitor-locking-order.md))
 
 We decided to protect all concurrent reads and updates to a room and its game behind a single per-room lock managed by `com.pokergame.util.RoomCoordinator`, replacing the old four-layer lock hierarchy (`Room Lease -> Player Lease -> Room Monitor -> Game Monitor`).
 
 ## Context
 
-Under ADR-0007, thread safety relied on four nested locks:
+Under ADR-0005, thread safety relied on four nested locks:
 1. A per-room `ReentrantLock` in `DurableMutationAspect`
 2. A per-player `ReentrantLock` in `WebSocketEventListener`
 3. `synchronized (room)` blocks
