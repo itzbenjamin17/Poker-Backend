@@ -93,12 +93,20 @@ public Outcome handle(RoomCommand command, Instant now, Deck freshDeck) {
 
 sealed interface RoomCommand  // JoinRoom, LeaveRoom, StartGame, PlayerActed, PlayerReady, PlayerUnready,
                               // ClaimWin, PlayerDisconnected, PlayerReconnected, TimerFired, ServerRestarted
-sealed interface Outcome      // Applied(Room next, List<Effect> effects) | Rejected(String reason)
+sealed interface Outcome      // Applied(Room next, List<Effect> effects) | Rejected(RejectionCode code, String reason)
 sealed interface Effect       // NoticeToPlayer, MembershipEnded, RoomClosed(reason)
 ```
 
 - **Fresh deck on every command.** The runtime shuffles a new `Deck` before every command and passes it in. The room uses it only if the command starts a hand; one command never starts more than one hand. The room stays pure (same inputs, same output), and room tests pass the exact cards they want, with no fake.
-- **Validate before building.** `handle` checks everything first. It returns `Rejected` with a plain-words reason, or builds the new state. It never throws for a normal refusal.
+- **Validate before building.** `handle` checks everything first. It returns `Rejected` with a code and a plain-words reason, or builds the new state. It never throws for a normal refusal.
+- **Refusal codes say what happened, not which HTTP status to send.** `RejectionCode` is a plain enum with no HTTP or STOMP meaning, so two refusals that share a status today can still be told apart:
+  - joining: `WRONG_PASSWORD`, `NAME_TAKEN`, `ROOM_FULL`, `ROOM_EXPIRED`
+  - starting: `NOT_HOST`, `NOT_ENOUGH_PLAYERS`
+  - playing: `NOT_YOUR_TURN`, `HAND_COMPLETE`, `INSUFFICIENT_CHIPS`, `CHECK_NOT_AVAILABLE`, `ILLEGAL_ACTION`
+  - membership and lookup (from `runtime`): `MEMBERSHIP_ENDED`, `ROOM_NOT_FOUND`, `GAME_NOT_FOUND`
+  - review: `GAME_STILL_RUNNING`
+
+  The list is a starting point; step 1's mapping table decides the final set. `room` and `runtime` both return `Rejected`. Rate limits, malformed JSON and bean validation never reach the runtime; they stay in `web`.
 - **Rules that live in `room`:**
   - host-only start, whose turn it is, legal actions, claim-win eligibility
   - disconnect grace and forfeit
@@ -263,7 +271,10 @@ All of those classes are gone after step 2, so those tests could neither compile
   - **Ordering:** `stateRevision` increases within a hand and resets to `1` when a new hand starts.
   - **Payloads:** the fields and types the frontend decodes are present.
   - **Privacy:** a player's private state carries only their own hole cards; public state carries no hole cards before showdown and never the deck.
-  - **Errors:** HTTP errors are `ProblemDetail` with the right status; STOMP refusals reach `/user/queue/private` as plain-words feedback.
+  - **Errors:**
+    - HTTP errors are `ProblemDetail` with the right status.
+    - Gameplay and ready refusals over STOMP reach `/user/queue/private` as a `PlayerFeedbackResponse` with today's `type`, `code`, `action` and plain-words `message`.
+    - STOMP security refusals (stale membership, another room's destination) and STOMP rate limits get an `ERROR` frame, and the session closes.
 
   Rules that depend on exact cards (split pots, side pots, short all-ins, hand rankings) are tested in `room` unit tests with a stacked deck.
 
@@ -361,6 +372,7 @@ Each step ends with its own tests passing and a review by the owner before the n
   - Add the "redesign branch" pointer to `AGENTS.md` and the test rules above to `CODING_STANDARDS.md`.
   - Rewrite the E2E support and the existing `GameplayLifecycleE2E`, `RoomLobbyE2E` and `PlayerReconnectE2E` to the referee rules. Add tests until the minimum coverage is met.
   - Build `docs/behaviours.md` from every old test file, cross-checked against the `fix:` commits, with redundant lines struck through and given a reason.
+  - Add a refusal mapping table to `docs/behaviours.md`: every refusal the old server makes, with its HTTP status and `ProblemDetail` text, or its STOMP feedback `code` and `action`, or its `ERROR` frame, and whether it charges the join-password counter. The referee covers the common cases; this table covers every code, and step 9 must reproduce it.
   - Done when `.\mvnw.cmd verify "-Dgroups=e2e"` passes against the production code, unchanged except for the subscribe-receipt interceptor.
 - [ ] **2. Clear the old code**
   - Delete everything under `src/main/java/com/pokergame` except `PokerApplication.java`.
@@ -391,6 +403,7 @@ Each step ends with its own tests passing and a review by the owner before the n
   - Connection counting and commands. Unit tests.
 - [ ] **9. `web`**
   - Copy security, filters, rate limits, payload caps, CORS and error mapping across. Controllers and STOMP handlers become translation only.
+  - One `switch` over `RejectionCode` turns each refusal into today's response: HTTP status and `ProblemDetail` for REST, feedback `code` and `action` for STOMP. `POST /api/room/join` charges the join-password counter only for `WRONG_PASSWORD`. It must match step 1's refusal mapping table line for line.
   - The STOMP auth interceptor keeps authentication and the destination whitelist.
   - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it. It is not on `dev` and step 2 deletes it, so read it from this branch's history: `git show <step-1 receipt commit>:src/main/java/com/pokergame/config/<file>`.
   - Wire Spring configuration.
