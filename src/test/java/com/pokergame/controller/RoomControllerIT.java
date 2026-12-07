@@ -394,7 +394,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
                         .principal(authenticated(PLAYER, ROOM_ID, membershipId)))
                 .andExpect(status().isNoContent());
 
-        verify(gameLifecycleService).validatePlayerMembership(ROOM_ID, PLAYER, membershipId);
+        verify(roomService).validatePlayerMembership(ROOM_ID, PLAYER, membershipId);
         verify(gameLifecycleService).removePlayers(ROOM_ID, List.of(PLAYER));
         assertThat(lockHeldDuringService).isTrue();
     }
@@ -409,6 +409,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.detail").value("Room not found"));
 
+        verify(roomService, never()).validatePlayerMembership(anyString(), anyString(), anyString());
         verifyNoInteractions(gameLifecycleService);
     }
 
@@ -419,9 +420,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
     @Test
     @DisplayName("GET /api/room/{roomId} - Member receives the room data")
     void getRoomInfo_Member_ReturnsRoomData() throws Exception {
-        Room room = newRoom();
-        String membershipId = room.addPlayer(HOST);
-        when(roomService.getRoom(ROOM_ID)).thenReturn(room);
+        String membershipId = newRoom().addPlayer(HOST);
         RoomDataResponse roomData = new RoomDataResponse(
                 ROOM_ID, "Room1", 6, 1000, 10, 20,
                 List.of(new RoomDataResponse.RoomPlayer(HOST, true)), true, false, false, null, null, null);
@@ -436,49 +435,37 @@ class RoomControllerIT extends AbstractControllerSliceIT {
                 .andExpect(jsonPath("$.players[0].name").value(HOST))
                 .andExpect(jsonPath("$.players[0].isHost").value(true));
 
-        verify(gameLifecycleService).validatePlayerMembership(ROOM_ID, HOST, membershipId);
+        verify(roomService).validatePlayerMembership(ROOM_ID, HOST, membershipId);
         assertThat(lockHeldDuringService).isTrue();
     }
 
     @Test
-    @DisplayName("GET /api/room/{roomId} - Unknown room returns 404")
+    @DisplayName("GET /api/room/{roomId} - Unknown room returns 404 ProblemDetail")
     void getRoomInfo_UnknownRoom_ReturnsNotFound() throws Exception {
-        when(roomService.getRoom("unknown")).thenReturn(null);
+        doThrow(new ResourceNotFoundException("Room not found"))
+                .when(roomService).validatePlayerMembership("unknown", PLAYER, "mem-1");
 
         mockMvc.perform(get("/api/room/{roomId}", "unknown")
                         .principal(authenticated(PLAYER, "unknown", "mem-1")))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.detail").value("Room not found"));
 
         verify(roomService, never()).getRoomData(anyString());
     }
 
     @Test
-    @DisplayName("GET /api/room/{roomId} - Closes expired lobby and returns 404")
+    @DisplayName("GET /api/room/{roomId} - Closes expired lobby and returns 404 ProblemDetail")
     void getRoomInfo_ExpiredLobby_ClosesAndReturnsNotFound() throws Exception {
         when(roomService.closeLobbyIfExpired(ROOM_ID)).thenReturn(true);
 
         mockMvc.perform(get("/api/room/{roomId}", ROOM_ID)
                         .principal(authenticated(PLAYER, ROOM_ID, "mem-1")))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.detail").value("Room not found"));
 
+        verify(roomService, never()).validatePlayerMembership(anyString(), anyString(), anyString());
         verify(roomService, never()).getRoomData(anyString());
         verifyNoInteractions(gameLifecycleService);
-    }
-
-    @Test
-    @DisplayName("GET /api/room/{roomId} - Authenticated non-member returns 403")
-    void getRoomInfo_NonMember_ReturnsForbidden() throws Exception {
-        Room room = newRoom();
-        room.addPlayer(HOST);
-        when(roomService.getRoom(ROOM_ID)).thenReturn(room);
-
-        mockMvc.perform(get("/api/room/{roomId}", ROOM_ID)
-                        .principal(authenticated("NonMemberPlayer", ROOM_ID, "mem-9")))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.title").value("Forbidden"))
-                .andExpect(jsonPath("$.detail").value("You are not a member of this room."));
-
-        verify(roomService, never()).getRoomData(anyString());
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -497,7 +484,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
                         .principal(authenticated(HOST, ROOM_ID, membershipId)))
                 .andExpect(status().isNoContent());
 
-        verify(gameLifecycleService).validatePlayerMembership(ROOM_ID, HOST, membershipId);
+        verify(roomService).validatePlayerMembership(ROOM_ID, HOST, membershipId);
         verify(gameLifecycleService).createGameFromRoom(ROOM_ID);
         assertThat(lockHeldDuringService).isTrue();
     }
@@ -512,6 +499,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.detail").value("Room not found"));
 
+        verify(roomService, never()).validatePlayerMembership(anyString(), anyString(), anyString());
         verifyNoInteractions(gameLifecycleService);
     }
 
@@ -554,7 +542,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
     void securedEndpoint_StaleMembershipToken_ReturnsUnauthorizedAndStopsBeforeWork(SecuredRoomEndpoint endpoint)
             throws Exception {
         doThrow(new AccessDeniedException(STALE_MEMBERSHIP_MESSAGE))
-                .when(gameLifecycleService).validatePlayerMembership(ROOM_ID, PLAYER, "stale-mid");
+                .when(roomService).validatePlayerMembership(ROOM_ID, PLAYER, "stale-mid");
 
         mockMvc.perform(endpoint.request(ROOM_ID)
                         .principal(authenticated(PLAYER, ROOM_ID, "stale-mid")))
@@ -565,9 +553,9 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
         // Only the expiry check and the membership guard ran: no removal, no game, no room data.
         verify(roomService).closeLobbyIfExpired(ROOM_ID);
+        verify(roomService).validatePlayerMembership(ROOM_ID, PLAYER, "stale-mid");
         verifyNoMoreInteractions(roomService);
-        verify(gameLifecycleService).validatePlayerMembership(ROOM_ID, PLAYER, "stale-mid");
-        verifyNoMoreInteractions(gameLifecycleService);
+        verifyNoInteractions(gameLifecycleService);
     }
 
     private static Room newRoom() {

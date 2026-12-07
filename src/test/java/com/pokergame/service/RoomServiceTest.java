@@ -65,6 +65,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.TaskScheduler;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
@@ -1276,5 +1277,36 @@ class RoomServiceTest {
             fire(roomId, latestCallback());
             assertThat(coordinatedGetRoom(roomId)).isNull();
         }
+    }
+
+    @Test
+    @DisplayName("validatePlayerMembership requires room lock, existing room, non-blank claims, and active membership")
+    void validatePlayerMembership_EnforcesLockAndActiveMembership() {
+        String roomId = createRoom(roomService, validCreateRequest).roomId();
+        String membershipId = coordinatedGetRoom(roomId).getMembershipId("HostPlayer");
+
+        assertThatThrownBy(() -> roomService.validatePlayerMembership(roomId, "HostPlayer", membershipId))
+                .isInstanceOf(IllegalStateException.class);
+
+        withRoomLock(roomId, () -> {
+            assertThatCode(() -> roomService.validatePlayerMembership(roomId, "HostPlayer", membershipId))
+                    .doesNotThrowAnyException();
+            assertThatThrownBy(() -> roomService.validatePlayerMembership(roomId, "HostPlayer", "wrong"))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> roomService.validatePlayerMembership(roomId, "HostPlayer", " "))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> roomService.validatePlayerMembership(roomId, "", membershipId))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> roomService.validatePlayerMembership(roomId, "Unknown", membershipId))
+                    .isInstanceOf(AccessDeniedException.class);
+        });
+
+        withRoomLock("missing-room", () -> assertThatThrownBy(
+                () -> roomService.validatePlayerMembership("missing-room", "HostPlayer", membershipId))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessage("Room not found"));
+
+        assertThatThrownBy(() -> roomService.validatePlayerMembership(null, "HostPlayer", membershipId))
+                .isInstanceOf(AccessDeniedException.class);
     }
 }

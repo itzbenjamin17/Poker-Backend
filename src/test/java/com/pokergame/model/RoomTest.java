@@ -468,4 +468,21 @@ class RoomTest {
                 .players(List.of("Alice", "   "))
                 .build());
     }
+
+    @Test
+    @DisplayName("isActiveMembership requires exact room member and matching non-blank membership ID")
+    void isActiveMembership_MatchesOnlyActiveMemberWithMatchingId() {
+        String membershipId = room.addPlayer("Alice");
+
+        assertTrue(room.isActiveMembership("Alice", membershipId));
+        assertFalse(room.isActiveMembership("Alice", "wrong-id"));
+        assertFalse(room.isActiveMembership("Unknown", membershipId));
+        assertFalse(room.isActiveMembership(null, membershipId));
+        assertFalse(room.isActiveMembership("   ", membershipId));
+        assertFalse(room.isActiveMembership("Alice", null));
+        assertFalse(room.isActiveMembership("Alice", "   "));
+
+        room.removePlayer("Alice");
+        assertFalse(room.isActiveMembership("Alice", membershipId));
+    }
 }

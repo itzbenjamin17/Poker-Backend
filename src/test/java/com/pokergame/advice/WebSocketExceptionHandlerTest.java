@@ -22,7 +22,7 @@ import com.pokergame.exception.UnauthorisedActionException;
 import com.pokergame.model.Room;
 import com.pokergame.persistence.PersistenceException;
 import com.pokergame.security.PlayerPrincipal;
-import com.pokergame.service.GameStateService;
+import com.pokergame.service.GameStateServiceTestSupport;
 import com.pokergame.service.RoomService;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
@@ -78,7 +78,7 @@ class WebSocketExceptionHandlerTest {
     void setUp() {
         messagingTemplate = mock(SimpMessagingTemplate.class);
         handler = new WebSocketExceptionHandler(
-                new GameStateService(mock(RoomService.class), messagingTemplate, FIXED_CLOCK));
+                GameStateServiceTestSupport.create(mock(RoomService.class), messagingTemplate, FIXED_CLOCK));
     }
 
     /** Delayed failures remain owned by their original membership across every feedback branch. */
@@ -94,7 +94,7 @@ class WebSocketExceptionHandlerTest {
         PlayerPrincipal replacement = new PlayerPrincipal(playerName, gameId, room.getMembershipId(playerName));
         when(rooms.getRoom(gameId)).thenReturn(room);
         var realHandler = new WebSocketExceptionHandler(
-                new GameStateService(rooms, messagingTemplate, FIXED_CLOCK));
+                GameStateServiceTestSupport.create(rooms, messagingTemplate, FIXED_CLOCK));
         String suffix = kind.equals("malformed") ? "action" : kind;
         String payload = kind.equals("malformed") ? "{\"action\":\"INVALID\"}" : "{\"action\":\"CHECK\"}";
         Message<String> frame = MessageBuilder.withPayload(payload)

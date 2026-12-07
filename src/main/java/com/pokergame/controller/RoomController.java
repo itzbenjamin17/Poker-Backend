@@ -1,7 +1,5 @@
 package com.pokergame.controller;
 
-import static java.util.Objects.requireNonNull;
-
 import com.pokergame.dto.request.CreateRoomRequest;
 import com.pokergame.dto.request.JoinRoomRequest;
 import com.pokergame.dto.response.RoomDataResponse;
@@ -11,7 +9,6 @@ import com.pokergame.exception.InvalidRoomPasswordException;
 import com.pokergame.exception.ResourceNotFoundException;
 import com.pokergame.exception.TooManyRequestsException;
 import com.pokergame.exception.UnauthorisedActionException;
-import com.pokergame.model.Room;
 import com.pokergame.security.JwtService;
 import com.pokergame.security.PlayerPrincipal;
 import com.pokergame.security.RateLimitService;
@@ -24,6 +21,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -61,7 +59,7 @@ public class RoomController {
         this.roomService = roomService;
         this.gameLifecycleService = gameLifecycleService;
         this.jwtService = jwtService;
-        this.roomCoordinator = requireNonNull(roomCoordinator);
+        this.roomCoordinator = roomCoordinator;
         this.rateLimitService = rateLimitService;
     }
 
@@ -157,18 +155,12 @@ public class RoomController {
             @AuthenticationPrincipal PlayerPrincipal playerPrincipal) {
         String playerName = playerPrincipal.playerName();
         logger.info("Player {} requesting to leave room {}", playerName, roomId);
-        // Security check: ensure the token is actually for THIS room
-        playerPrincipal.assertBoundTo(roomId);
 
-        try (LockLease _ = roomCoordinator.acquire(roomId)) {
-            if (roomService.closeLobbyIfExpired(roomId)) {
-                throw new ResourceNotFoundException("Room not found");
-            }
-            gameLifecycleService.validatePlayerMembership(roomId, playerName, playerPrincipal.membershipId());
+        return withAuthorisedRoom(roomId, playerPrincipal, () -> {
             gameLifecycleService.removePlayers(roomId, List.of(playerName));
             logger.info("Player {} successfully left room {}", playerName, roomId);
             return ResponseEntity.noContent().build();
-        }
+        });
     }
 
     /**
@@ -177,34 +169,18 @@ public class RoomController {
      *
      * @param roomId room identifier
      * @param playerPrincipal authenticated player principal
-     * @return room data, or 404 if not found
+     * @return room data, or 404 ProblemDetail if not found or expired
      */
     @GetMapping("/{roomId}")
     public ResponseEntity<RoomDataResponse> getRoomInfo(
             @PathVariable String roomId,
             @AuthenticationPrincipal PlayerPrincipal playerPrincipal) {
-        // Check binding before exposing resource existence
-        playerPrincipal.assertBoundTo(roomId);
-
-        try (LockLease _ = roomCoordinator.acquire(roomId)) {
-            if (roomService.closeLobbyIfExpired(roomId)) {
-                logger.warn("Room has expired: {}", roomId);
-                return ResponseEntity.notFound().build();
-            }
-            gameLifecycleService.validatePlayerMembership(roomId, playerPrincipal.playerName(), playerPrincipal.membershipId());
+        return withAuthorisedRoom(roomId, playerPrincipal, () -> {
             logger.debug("Fetching room info for room: {}", roomId);
-            Room room = roomService.getRoom(roomId);
-            if (room == null) {
-                logger.warn("Room not found: {}", roomId);
-                return ResponseEntity.notFound().build();
-            }
-            if (!room.getPlayers().contains(playerPrincipal.playerName())) {
-                throw new UnauthorisedActionException("You are not a member of this room.");
-            }
             RoomDataResponse roomData = roomService.getRoomData(roomId);
             logger.debug("Room info retrieved successfully for room: {}", roomId);
             return ResponseEntity.ok(roomData);
-        }
+        });
     }
 
     /**
@@ -223,14 +199,7 @@ public class RoomController {
         String playerName = playerPrincipal.playerName();
         logger.info("Player {} attempting to start game for room {}", playerName, roomId);
 
-        // Security check: ensure the token is actually for THIS room
-        playerPrincipal.assertBoundTo(roomId);
-
-        try (LockLease _ = roomCoordinator.acquire(roomId)) {
-            if (roomService.closeLobbyIfExpired(roomId)) {
-                throw new ResourceNotFoundException("Room not found");
-            }
-            gameLifecycleService.validatePlayerMembership(roomId, playerName, playerPrincipal.membershipId());
+        return withAuthorisedRoom(roomId, playerPrincipal, () -> {
             if (!roomService.isRoomHost(roomId, playerName)) {
                 logger.warn("Non-host player {} attempted to start game for room {}", playerName, roomId);
                 throw new UnauthorisedActionException(
@@ -242,6 +211,17 @@ public class RoomController {
             logger.info("Game {} created successfully from room {}", gameId, roomId);
 
             return ResponseEntity.noContent().build();
+        });
+    }
+
+    private <T> T withAuthorisedRoom(String roomId, PlayerPrincipal principal, Supplier<T> action) {
+        principal.assertBoundTo(roomId);
+        try (LockLease _ = roomCoordinator.acquire(roomId)) {
+            if (roomService.closeLobbyIfExpired(roomId)) {
+                throw new ResourceNotFoundException("Room not found");
+            }
+            roomService.validatePlayerMembership(roomId, principal.playerName(), principal.membershipId());
+            return action.get();
         }
     }
 }

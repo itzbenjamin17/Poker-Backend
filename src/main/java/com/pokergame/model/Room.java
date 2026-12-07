@@ -208,6 +208,24 @@ public class Room {
     }
 
     /**
+     * Returns whether {@code playerName} is currently a member of this room with active session
+     * membership {@code membershipId}.
+     *
+     * @param playerName   the player name to verify
+     * @param membershipId the session membership ID to match
+     * @return {@code true} if {@code playerName} is in this room and their active membership ID
+     *         equals {@code membershipId}
+     */
+    public boolean isActiveMembership(String playerName, String membershipId) {
+        if (playerName == null || playerName.isBlank()
+                || membershipId == null || membershipId.isBlank()) {
+            return false;
+        }
+        return players.contains(playerName)
+                && membershipId.equals(playerMembershipIds.get(playerName));
+    }
+
+    /**
      * Checks whether a player in this room has the given name, ignoring case. Used at join
      * so names such as "Alice" and "alice" cannot share a table (room names are already
      * case-insensitive); identity checks keep using the exact {@link #hasPlayer(String)}.

@@ -102,7 +102,7 @@ class GameCompletionHandlerTest {
         timerRegistry = new GameTimerRegistry(taskScheduler, mutableClock);
         taskSchedulerFacade = new GameTaskScheduler(
                 activeGames, timerRegistry, roomService, roomCoordinator, mutableClock, DEFAULT_TIMINGS, lifecycleProvider);
-        realGameStateService = new GameStateService(roomService, messagingTemplate, mutableClock);
+        realGameStateService = new GameStateService(roomService, activeGames, messagingTemplate, mutableClock);
         completionHandler = new GameCompletionHandler(
                 activeGames, roomService, realGameStateService, timerRegistry,
                 taskSchedulerFacade, mutableClock, DEFAULT_TIMINGS);

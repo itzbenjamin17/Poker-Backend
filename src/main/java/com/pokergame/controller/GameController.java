@@ -1,20 +1,17 @@
 package com.pokergame.controller;
 
-import static java.util.Objects.requireNonNull;
-
 import com.pokergame.dto.request.PlayerActionRequest;
 import com.pokergame.dto.response.PrivatePlayerState;
 import com.pokergame.dto.response.PublicGameStateResponse;
-import com.pokergame.exception.ResourceNotFoundException;
-import com.pokergame.exception.UnauthorisedActionException;
-import com.pokergame.model.Game;
 import com.pokergame.security.PlayerPrincipal;
 import com.pokergame.service.GameLifecycleService;
 import com.pokergame.service.GameStateService;
 import com.pokergame.service.PlayerActionService;
+import com.pokergame.service.RoomService;
 import com.pokergame.util.LockLease;
 import com.pokergame.util.RoomCoordinator;
 import jakarta.validation.Valid;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
@@ -39,21 +36,24 @@ import org.springframework.web.bind.annotation.RestController;
 public class GameController {
     private static final Logger logger = LoggerFactory.getLogger(GameController.class);
 
+    private final RoomService roomService;
     private final GameLifecycleService gameLifecycleService;
-
     private final GameStateService gameStateService;
-
     private final PlayerActionService playerActionService;
-
     private final RoomCoordinator roomCoordinator;
 
     /** Creates the controller with the shared room coordination boundary. */
-    public GameController(PlayerActionService playerActionService, GameLifecycleService gameLifecycleService,
-            GameStateService gameStateService, RoomCoordinator roomCoordinator) {
+    public GameController(
+            RoomService roomService,
+            PlayerActionService playerActionService,
+            GameLifecycleService gameLifecycleService,
+            GameStateService gameStateService,
+            RoomCoordinator roomCoordinator) {
+        this.roomService = roomService;
         this.playerActionService = playerActionService;
         this.gameLifecycleService = gameLifecycleService;
         this.gameStateService = gameStateService;
-        this.roomCoordinator = requireNonNull(roomCoordinator);
+        this.roomCoordinator = roomCoordinator;
     }
 
     /**
@@ -61,7 +61,7 @@ public class GameController {
      * the game.
      * SECURED ENDPOINT - Requires JWT token.
      *
-     * @param gameId    game identifier
+     * @param gameId          game identifier
      * @param playerPrincipal authenticated player principal
      * @return latest game-state snapshot
      */
@@ -72,21 +72,15 @@ public class GameController {
         String playerName = playerPrincipal.playerName();
         logger.debug("Player {} requested game state for {}", playerName, gameId);
 
-        // Security check: ensure the token is actually for THIS game/room
-        playerPrincipal.assertBoundTo(gameId, "Token is not valid for this game.");
-
-        try (LockLease _ = roomCoordinator.acquire(gameId)) {
-            gameLifecycleService.validatePlayerMembership(gameId, playerName, playerPrincipal.membershipId());
-            Game game = getAuthorisedGame(gameId, playerName);
-            return ResponseEntity.ok(gameStateService.getPublicGameStateSnapshot(game));
-        }
+        return withAuthorisedGame(gameId, playerPrincipal,
+                () -> ResponseEntity.ok(gameStateService.getLivePublicGameState(gameId, playerName)));
     }
 
     /**
      * Fetches the private state for the authenticated player (hole cards).
      * SECURED ENDPOINT - Requires JWT token.
      *
-     * @param gameId    game identifier
+     * @param gameId          game identifier
      * @param playerPrincipal authenticated player principal
      * @return private player-state snapshot
      */
@@ -97,22 +91,16 @@ public class GameController {
         String playerName = playerPrincipal.playerName();
         logger.debug("Player {} requested private state for {}", playerName, gameId);
 
-        // Security check: ensure the token is actually for THIS game/room
-        playerPrincipal.assertBoundTo(gameId, "Token is not valid for this game.");
-
-        try (LockLease _ = roomCoordinator.acquire(gameId)) {
-            gameLifecycleService.validatePlayerMembership(gameId, playerName, playerPrincipal.membershipId());
-            Game game = getAuthorisedGame(gameId, playerName);
-            return ResponseEntity.ok(gameStateService.getPrivatePlayerStateSnapshot(game, playerName));
-        }
+        return withAuthorisedGame(gameId, playerPrincipal,
+                () -> ResponseEntity.ok(gameStateService.getLivePrivatePlayerState(gameId, playerName)));
     }
 
     /**
      * Processes a player action (fold, check, call, raise, all-in).
      * Now primarily handled via direct WebSocket communication.
      *
-     * @param gameId        game identifier
-     * @param actionRequest action type and amount
+     * @param gameId          game identifier
+     * @param actionRequest   action type and amount
      * @param playerPrincipal authenticated player principal
      */
     @MessageMapping("/{gameId}/action")
@@ -123,20 +111,16 @@ public class GameController {
         String playerName = playerPrincipal.playerName();
         logger.info("Processing player action for game {} by {}: {}", gameId, playerName, actionRequest);
 
-        // Security check: ensure the token is actually for THIS game/room
-        playerPrincipal.assertBoundTo(gameId, "Token is not valid for this game.");
-
-        try (LockLease _ = roomCoordinator.acquire(gameId)) {
-            gameLifecycleService.validatePlayerMembership(gameId, playerName, playerPrincipal.membershipId());
+        withAuthorisedGame(gameId, playerPrincipal, () -> {
             playerActionService.processPlayerAction(gameId, actionRequest, playerName);
             logger.debug("Player action processed successfully for game {}", gameId);
-        }
+        });
     }
 
     /**
      * Marks the authenticated player as READY during the post-round countdown.
      *
-     * @param gameId    game identifier
+     * @param gameId          game identifier
      * @param playerPrincipal authenticated player principal
      */
     @MessageMapping("/{gameId}/ready")
@@ -146,19 +130,14 @@ public class GameController {
         String playerName = playerPrincipal.playerName();
         logger.info("Processing READY confirmation for game {} by {}", gameId, playerName);
 
-        // Security check: ensure the token is actually for THIS game/room
-        playerPrincipal.assertBoundTo(gameId, "Token is not valid for this game.");
-
-        try (LockLease _ = roomCoordinator.acquire(gameId)) {
-            gameLifecycleService.validatePlayerMembership(gameId, playerName, playerPrincipal.membershipId());
-            gameLifecycleService.markPlayerReadyForNextHand(gameId, playerName);
-        }
+        withAuthorisedGame(gameId, playerPrincipal,
+                () -> gameLifecycleService.markPlayerReadyForNextHand(gameId, playerName));
     }
 
     /**
      * Unmarks the authenticated player as READY during the post-round countdown.
      *
-     * @param gameId    game identifier
+     * @param gameId          game identifier
      * @param playerPrincipal authenticated player principal
      */
     @MessageMapping("/{gameId}/unready")
@@ -168,13 +147,8 @@ public class GameController {
         String playerName = playerPrincipal.playerName();
         logger.info("Processing UNREADY for game {} by {}", gameId, playerName);
 
-        // Security check: ensure the token is actually for THIS game/room
-        playerPrincipal.assertBoundTo(gameId, "Token is not valid for this game.");
-
-        try (LockLease _ = roomCoordinator.acquire(gameId)) {
-            gameLifecycleService.validatePlayerMembership(gameId, playerName, playerPrincipal.membershipId());
-            gameLifecycleService.unmarkPlayerReadyForNextHand(gameId, playerName);
-        }
+        withAuthorisedGame(gameId, playerPrincipal,
+                () -> gameLifecycleService.unmarkPlayerReadyForNextHand(gameId, playerName));
     }
 
     /**
@@ -192,13 +166,8 @@ public class GameController {
         String playerName = playerPrincipal.playerName();
         logger.debug("Player {} requested game review for {}", playerName, gameId);
 
-        // Security check: ensure the token is actually for THIS game/room
-        playerPrincipal.assertBoundTo(gameId, "Token is not valid for this game.");
-
-        try (LockLease _ = roomCoordinator.acquire(gameId)) {
-            gameLifecycleService.validatePlayerMembership(gameId, playerName, playerPrincipal.membershipId());
-            return ResponseEntity.ok(gameLifecycleService.getGameReview(gameId, playerName));
-        }
+        return withAuthorisedGame(gameId, playerPrincipal,
+                () -> ResponseEntity.ok(gameLifecycleService.getGameReview(gameId, playerName)));
     }
 
     /**
@@ -206,7 +175,7 @@ public class GameController {
      * other non-out players are disconnected.
      * SECURED ENDPOINT - Requires JWT token.
      *
-     * @param gameId    game identifier
+     * @param gameId          game identifier
      * @param playerPrincipal authenticated player principal
      * @return completed {@link PublicGameStateResponse}
      */
@@ -217,31 +186,25 @@ public class GameController {
         String playerName = playerPrincipal.playerName();
         logger.info("Player {} attempting to claim win in game {}", playerName, gameId);
 
-        // Security check: ensure the token is actually for THIS game/room
-        playerPrincipal.assertBoundTo(gameId, "Token is not valid for this game.");
-
-        try (LockLease _ = roomCoordinator.acquire(gameId)) {
-            gameLifecycleService.validatePlayerMembership(gameId, playerName, playerPrincipal.membershipId());
+        return withAuthorisedGame(gameId, playerPrincipal, () -> {
             PublicGameStateResponse result = gameLifecycleService.claimWin(gameId, playerName);
             logger.info("Player {} successfully claimed win in game {}", playerName, gameId);
             return ResponseEntity.ok(result);
+        });
+    }
+
+    private <T> T withAuthorisedGame(String gameId, PlayerPrincipal principal, Supplier<T> action) {
+        principal.assertBoundTo(gameId, "Token is not valid for this game.");
+        try (LockLease _ = roomCoordinator.acquire(gameId)) {
+            roomService.validatePlayerMembership(gameId, principal.playerName(), principal.membershipId());
+            return action.get();
         }
     }
 
-    private Game getAuthorisedGame(String gameId, String playerName) {
-        if (!gameLifecycleService.gameExists(gameId)) {
-            throw new ResourceNotFoundException("Game not found");
-        }
-
-        if (!gameLifecycleService.canViewGame(gameId, playerName)) {
-            throw new UnauthorisedActionException("You are no longer part of this game.");
-        }
-
-        Game game = gameLifecycleService.getGame(gameId);
-        if (game == null || game.isGameOver()) {
-            throw new ResourceNotFoundException("Game not found");
-        }
-
-        return game;
+    private void withAuthorisedGame(String gameId, PlayerPrincipal principal, Runnable action) {
+        withAuthorisedGame(gameId, principal, () -> {
+            action.run();
+            return null;
+        });
     }
 }

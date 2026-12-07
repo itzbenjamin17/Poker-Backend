@@ -235,8 +235,7 @@ public class WebSocketAuthInterceptor implements ChannelInterceptor {
         try (LockLease _ = roomCoordinator.acquire(principal.roomId())) {
             Room room = roomService.getRoom(principal.roomId());
             if (room != null) {
-                if (!room.hasPlayer(principal.playerName())
-                        || !principal.membershipId().equals(room.getMembershipId(principal.playerName()))) {
+                if (!room.isActiveMembership(principal.playerName(), principal.membershipId())) {
                     logger.warn("Rejecting STOMP frame: stale or invalid membership for player {} in room {}",
                             principal.playerName(), principal.roomId());
                     throw new AccessDeniedException("Token membership is stale or invalid.");

@@ -15,7 +15,6 @@ import java.time.Clock;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -205,11 +204,7 @@ class PlayerDepartureHandler {
     void removeDisconnectedPlayer(
             String gameId, String playerName, String expectedMembershipId, long expectedDeadlineEpochMs) {
         Room room = roomService.getRoom(gameId);
-        if (room == null || !room.hasPlayer(playerName)) {
-            return;
-        }
-        String currentMembershipId = room.getMembershipId(playerName);
-        if (!Objects.equals(expectedMembershipId, currentMembershipId)) {
+        if (room == null || !room.isActiveMembership(playerName, expectedMembershipId)) {
             return;
         }
 

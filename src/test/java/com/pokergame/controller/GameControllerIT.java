@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -23,7 +22,6 @@ import com.pokergame.enums.ReadyGateState;
 import com.pokergame.exception.ConflictException;
 import com.pokergame.exception.ResourceNotFoundException;
 import com.pokergame.exception.UnauthorisedActionException;
-import com.pokergame.model.Game;
 import com.pokergame.security.PlayerPrincipal;
 import java.util.Collections;
 import java.util.List;
@@ -127,8 +125,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
     @Test
     @DisplayName("GET /api/game/{gameId}/state - Returns the public snapshot for a player in the live game")
     void getGameState_PlayerInLiveGame_ReturnsPublicSnapshot() throws Exception {
-        Game game = stubLiveGameWithPlayer();
-        when(gameStateService.getPublicGameStateSnapshot(game)).thenAnswer(recordingLockHeld(
+        when(gameStateService.getLivePublicGameState(GAME_ID, PLAYER)).thenAnswer(recordingLockHeld(
                 GAME_ID, lockHeldDuringService, state(GamePhase.PRE_FLOP, 100, List.of(), null)));
 
         mockMvc.perform(get("/api/game/{gameId}/state", GAME_ID).principal(auth))
@@ -136,16 +133,15 @@ class GameControllerIT extends AbstractControllerSliceIT {
                 .andExpect(jsonPath("$.pot").value(100))
                 .andExpect(jsonPath("$.phase").value("PRE_FLOP"));
 
-        verify(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
+        verify(roomService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
         assertThat(lockHeldDuringService).isTrue();
     }
 
     @Test
     @DisplayName("GET /api/game/{gameId}/private-state - Returns the caller's own private snapshot")
     void getPrivateState_PlayerInLiveGame_ReturnsPrivateSnapshot() throws Exception {
-        Game game = stubLiveGameWithPlayer();
         PrivatePlayerState privateState = new PrivatePlayerState("p1-id", 1L, Collections.emptyList());
-        when(gameStateService.getPrivatePlayerStateSnapshot(game, PLAYER)).thenAnswer(
+        when(gameStateService.getLivePrivatePlayerState(GAME_ID, PLAYER)).thenAnswer(
                 recordingLockHeld(GAME_ID, lockHeldDuringService, privateState));
 
         mockMvc.perform(get("/api/game/{gameId}/private-state", GAME_ID).principal(auth))
@@ -153,64 +149,46 @@ class GameControllerIT extends AbstractControllerSliceIT {
                 .andExpect(jsonPath("$.playerId").value("p1-id"))
                 .andExpect(jsonPath("$.handNumber").value(1));
 
-        verify(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
+        verify(roomService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
         assertThat(lockHeldDuringService).isTrue();
     }
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = GameEndpoint.class, names = {"STATE", "PRIVATE_STATE"})
-    @DisplayName("Live game state endpoints - Unknown game returns 404")
-    void liveGameEndpoint_UnknownGame_ReturnsNotFound(GameEndpoint endpoint) throws Exception {
-        when(gameLifecycleService.gameExists(GAME_ID)).thenReturn(false);
+    @DisplayName("Live game state endpoints - Not found returns 404 ProblemDetail")
+    void liveGameEndpoint_NotFound_ReturnsNotFound(GameEndpoint endpoint) throws Exception {
+        if (endpoint == GameEndpoint.STATE) {
+            when(gameStateService.getLivePublicGameState(GAME_ID, PLAYER))
+                    .thenThrow(new ResourceNotFoundException("Game not found"));
+        } else {
+            when(gameStateService.getLivePrivatePlayerState(GAME_ID, PLAYER))
+                    .thenThrow(new ResourceNotFoundException("Game not found"));
+        }
 
         mockMvc.perform(endpoint.request(GAME_ID).principal(auth))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.detail").value("Game not found"));
 
-        verifyNoInteractions(gameStateService);
+        verifyNoInteractions(gameLifecycleService);
     }
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = GameEndpoint.class, names = {"STATE", "PRIVATE_STATE"})
-    @DisplayName("Live game state endpoints - Game that cannot be loaded returns 404")
-    void liveGameEndpoint_GameCannotBeLoaded_ReturnsNotFound(GameEndpoint endpoint) throws Exception {
-        when(gameLifecycleService.gameExists(GAME_ID)).thenReturn(true);
-        when(gameLifecycleService.canViewGame(GAME_ID, PLAYER)).thenReturn(true);
-        when(gameLifecycleService.getGame(GAME_ID)).thenReturn(null);
-
-        mockMvc.perform(endpoint.request(GAME_ID).principal(auth))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.detail").value("Game not found"));
-
-        verifyNoInteractions(gameStateService);
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @EnumSource(value = GameEndpoint.class, names = {"STATE", "PRIVATE_STATE"})
-    @DisplayName("Live game state endpoints - Finished game returns 404")
-    void liveGameEndpoint_FinishedGame_ReturnsNotFound(GameEndpoint endpoint) throws Exception {
-        Game game = stubLiveGameWithPlayer();
-        when(game.isGameOver()).thenReturn(true);
-
-        mockMvc.perform(endpoint.request(GAME_ID).principal(auth))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.detail").value("Game not found"));
-
-        verifyNoInteractions(gameStateService);
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @EnumSource(value = GameEndpoint.class, names = {"STATE", "PRIVATE_STATE"})
-    @DisplayName("Live game state endpoints - Player no longer in the game returns 403")
+    @DisplayName("Live game state endpoints - Player no longer in the game returns 403 ProblemDetail")
     void liveGameEndpoint_PlayerNoLongerInGame_ReturnsForbidden(GameEndpoint endpoint) throws Exception {
-        when(gameLifecycleService.gameExists(GAME_ID)).thenReturn(true);
-        when(gameLifecycleService.canViewGame(GAME_ID, PLAYER)).thenReturn(false);
+        if (endpoint == GameEndpoint.STATE) {
+            when(gameStateService.getLivePublicGameState(GAME_ID, PLAYER))
+                    .thenThrow(new UnauthorisedActionException("You are no longer part of this game."));
+        } else {
+            when(gameStateService.getLivePrivatePlayerState(GAME_ID, PLAYER))
+                    .thenThrow(new UnauthorisedActionException("You are no longer part of this game."));
+        }
 
         mockMvc.perform(endpoint.request(GAME_ID).principal(auth))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.detail").value("You are no longer part of this game."));
 
-        verifyNoInteractions(gameStateService);
+        verifyNoInteractions(gameLifecycleService);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -233,7 +211,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
                 .andExpect(jsonPath("$.players[0].chips").value(1000))
                 .andExpect(jsonPath("$.players[0].isWinner").value(true));
 
-        verify(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
+        verify(roomService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
         assertThat(lockHeldDuringService).isTrue();
     }
 
@@ -251,7 +229,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
                 .andExpect(jsonPath("$.maxPlayers").value(6))
                 .andExpect(jsonPath("$.players[0].name").value(PLAYER));
 
-        verify(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
+        verify(roomService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
         assertThat(lockHeldDuringService).isTrue();
     }
 
@@ -319,7 +297,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
                 .andExpect(jsonPath("$.status").value(403))
                 .andExpect(jsonPath("$.detail").value(WRONG_GAME_MESSAGE));
 
-        verifyNoInteractions(gameLifecycleService, gameStateService);
+        verifyNoInteractions(roomService, gameLifecycleService, gameStateService);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -328,7 +306,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
     void securedEndpoint_StaleMembershipToken_ReturnsUnauthorizedBeforeAnyGameRead(GameEndpoint endpoint)
             throws Exception {
         doThrow(new AccessDeniedException(STALE_MEMBERSHIP_MESSAGE))
-                .when(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, STALE_MEMBERSHIP_ID);
+                .when(roomService).validatePlayerMembership(GAME_ID, PLAYER, STALE_MEMBERSHIP_ID);
 
         mockMvc.perform(endpoint.request(GAME_ID).principal(authenticated(PLAYER, GAME_ID, STALE_MEMBERSHIP_ID)))
                 .andExpect(status().isUnauthorized())
@@ -337,9 +315,9 @@ class GameControllerIT extends AbstractControllerSliceIT {
                 .andExpect(jsonPath("$.detail").value(STALE_MEMBERSHIP_MESSAGE));
 
         // The membership guard is the only call: no game lookup, review, claim, or snapshot happened.
-        verify(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, STALE_MEMBERSHIP_ID);
-        verifyNoMoreInteractions(gameLifecycleService);
-        verifyNoInteractions(gameStateService);
+        verify(roomService).validatePlayerMembership(GAME_ID, PLAYER, STALE_MEMBERSHIP_ID);
+        verifyNoMoreInteractions(roomService);
+        verifyNoInteractions(gameLifecycleService, gameStateService);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -361,7 +339,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
 
             gameController.performAction(GAME_ID, request, principal);
 
-            verify(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
+            verify(roomService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
             verify(playerActionService).processPlayerAction(GAME_ID, request, PLAYER);
             assertThat(lockHeldDuringService).isTrue();
         }
@@ -374,7 +352,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
 
             gameController.markReady(GAME_ID, principal);
 
-            verify(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
+            verify(roomService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
             verify(gameLifecycleService).markPlayerReadyForNextHand(GAME_ID, PLAYER);
             assertThat(lockHeldDuringService).isTrue();
         }
@@ -387,7 +365,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
 
             gameController.unmarkReady(GAME_ID, principal);
 
-            verify(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
+            verify(roomService).validatePlayerMembership(GAME_ID, PLAYER, MEMBERSHIP_ID);
             verify(gameLifecycleService).unmarkPlayerReadyForNextHand(GAME_ID, PLAYER);
             assertThat(lockHeldDuringService).isTrue();
         }
@@ -402,7 +380,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
                     .isInstanceOf(UnauthorisedActionException.class)
                     .hasMessage(WRONG_GAME_MESSAGE);
 
-            verifyNoInteractions(gameLifecycleService, playerActionService);
+            verifyNoInteractions(roomService, gameLifecycleService, playerActionService);
         }
 
         @ParameterizedTest
@@ -411,30 +389,21 @@ class GameControllerIT extends AbstractControllerSliceIT {
         void handler_StaleMembershipToken_ThrowsAccessDeniedBeforeAnyGameWork(StompHandler handler) {
             PlayerPrincipal stale = new PlayerPrincipal(PLAYER, GAME_ID, STALE_MEMBERSHIP_ID);
             doThrow(new AccessDeniedException(STALE_MEMBERSHIP_MESSAGE))
-                    .when(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, STALE_MEMBERSHIP_ID);
+                    .when(roomService).validatePlayerMembership(GAME_ID, PLAYER, STALE_MEMBERSHIP_ID);
 
             assertThatThrownBy(() -> handler.invoke(gameController, GAME_ID, stale))
                     .isInstanceOf(AccessDeniedException.class)
                     .hasMessage(STALE_MEMBERSHIP_MESSAGE);
 
-            verify(gameLifecycleService).validatePlayerMembership(GAME_ID, PLAYER, STALE_MEMBERSHIP_ID);
-            verifyNoMoreInteractions(gameLifecycleService);
-            verifyNoInteractions(playerActionService);
+            verify(roomService).validatePlayerMembership(GAME_ID, PLAYER, STALE_MEMBERSHIP_ID);
+            verifyNoMoreInteractions(roomService);
+            verifyNoInteractions(gameLifecycleService, playerActionService);
         }
     }
 
     // ---------------------------------------------------------------------------------------------
     // Fixtures
     // ---------------------------------------------------------------------------------------------
-
-    /** Stubs a live game that {@link #PLAYER} still belongs to and returns it. */
-    private Game stubLiveGameWithPlayer() {
-        Game game = mock(Game.class);
-        when(gameLifecycleService.gameExists(GAME_ID)).thenReturn(true);
-        when(gameLifecycleService.canViewGame(GAME_ID, PLAYER)).thenReturn(true);
-        when(gameLifecycleService.getGame(GAME_ID)).thenReturn(game);
-        return game;
-    }
 
     /** Builds the finished-game response whose roster holds {@link #PLAYER} as the 1,000-chip winner. */
     private static PublicGameStateResponse finalGameState(boolean forfeit) {

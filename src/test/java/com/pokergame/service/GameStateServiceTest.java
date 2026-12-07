@@ -34,6 +34,7 @@ import com.pokergame.enums.RejectedAction;
 import com.pokergame.enums.ScheduledGameTask;
 import com.pokergame.enums.Suit;
 import com.pokergame.exception.ResourceNotFoundException;
+import com.pokergame.exception.UnauthorisedActionException;
 import com.pokergame.model.Card;
 import com.pokergame.model.Game;
 import com.pokergame.model.HandPayout;
@@ -41,6 +42,9 @@ import com.pokergame.model.Player;
 import com.pokergame.model.Room;
 import com.pokergame.persistence.transaction.PostSaveQueueTestSupport;
 import com.pokergame.security.PlayerPrincipal;
+import com.pokergame.testutil.TestRoomLocks;
+import com.pokergame.util.LockLease;
+import com.pokergame.util.RoomCoordinator;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -79,6 +83,8 @@ import org.springframework.messaging.support.MessageBuilder;
 @DisplayName("Game state service")
 @ExtendWith(MockitoExtension.class)
 class GameStateServiceTest {
+    private RoomCoordinator roomCoordinator;
+    private ActiveGameRegistry activeGames;
     private GameStateService gameStateService;
 
     @Mock
@@ -99,7 +105,9 @@ class GameStateServiceTest {
      */
     @BeforeEach
     void setUp() {
-        gameStateService = new GameStateService(roomService, messagingTemplate, FIXED_CLOCK);
+        roomCoordinator = new RoomCoordinator();
+        activeGames = new ActiveGameRegistry(roomCoordinator);
+        gameStateService = new GameStateService(roomService, activeGames, messagingTemplate, FIXED_CLOCK);
 
         testPlayers = new ArrayList<>();
         testPlayers.add(new Player("Player1", UUID.randomUUID().toString(), 100));
@@ -1928,7 +1936,8 @@ class GameStateServiceTest {
         RoomService rooms = mock(RoomService.class);
         when(rooms.getRoom("room")).thenReturn(room);
         SimpMessagingTemplate template = mock(SimpMessagingTemplate.class);
-        GameStateService projections = new GameStateService(rooms, template, FIXED_CLOCK);
+        GameStateService projections = new GameStateService(
+                rooms, new ActiveGameRegistry(new RoomCoordinator()), template, FIXED_CLOCK);
         Game game = new Game("room", List.of(
                 new Player("Alice", "alice-id", 100),
                 new Player("Host", "host-id", 100)), 6, 5, 10);
@@ -1962,7 +1971,8 @@ class GameStateServiceTest {
         RoomService rooms = mock(RoomService.class);
         when(rooms.getRoom("room")).thenReturn(room);
         SimpMessagingTemplate publisher = mock(SimpMessagingTemplate.class);
-        GameStateService projections = new GameStateService(rooms, publisher, FIXED_CLOCK);
+        GameStateService projections = new GameStateService(
+                rooms, new ActiveGameRegistry(new RoomCoordinator()), publisher, FIXED_CLOCK);
 
         SimpUserRegistry registry = mock(SimpUserRegistry.class);
         SimpUser retiredUser = simpUser("retired-socket");
@@ -2465,6 +2475,58 @@ class GameStateServiceTest {
                 gameStateService.getPrivatePlayerStateSnapshot(game, "Bob"));
         assertThrows(ResourceNotFoundException.class,
                 () -> gameStateService.getPrivatePlayerStateSnapshot(game, "Spectator"));
+    }
+
+    @Test
+    void getLiveGameStates_EnforceLockExistenceExpiryRosterIncludingOutSpectatorsAndNotGameOver() {
+        List<Player> players = viewPlayers(false);
+        players.get(1).setIsOut();
+        Game game = viewGame(GamePhase.FLOP, null, false, ReadyGateState.CLOSED,
+                Map.of(), players, false);
+        TestRoomLocks.runWithRoomLock(roomCoordinator, GAME_ID, () -> activeGames.replace(game));
+        when(roomService.getRoom(GAME_ID)).thenReturn(testRoom);
+
+        assertThrows(IllegalStateException.class, () -> gameStateService.getLivePublicGameState(GAME_ID, "Alice"));
+        assertThrows(IllegalStateException.class, () -> gameStateService.getLivePrivatePlayerState(GAME_ID, "Alice"));
+
+        TestRoomLocks.runWithRoomLock(roomCoordinator, GAME_ID, () -> {
+            assertEquals("Alice", gameStateService.getLivePublicGameState(GAME_ID, "Alice").players().get(0).name());
+            assertEquals(List.of(VIEW_ACE, VIEW_KING),
+                    gameStateService.getLivePrivatePlayerState(GAME_ID, "Alice").holeCards());
+
+            // Eliminated (out) players still on the roster may spectate public and private snapshots.
+            assertEquals(3L, gameStateService.getLivePublicGameState(GAME_ID, "Bob").handNumber());
+            assertEquals(List.of(VIEW_TWO, VIEW_THREE),
+                    gameStateService.getLivePrivatePlayerState(GAME_ID, "Bob").holeCards());
+
+            // Non-roster player gets 403.
+            assertThrows(UnauthorisedActionException.class,
+                    () -> gameStateService.getLivePublicGameState(GAME_ID, "Stranger"));
+            assertThrows(UnauthorisedActionException.class,
+                    () -> gameStateService.getLivePrivatePlayerState(GAME_ID, "Stranger"));
+
+            // Game over gets 404.
+            game.markGameOver();
+            assertThrows(ResourceNotFoundException.class,
+                    () -> gameStateService.getLivePublicGameState(GAME_ID, "Alice"));
+            assertThrows(ResourceNotFoundException.class,
+                    () -> gameStateService.getLivePrivatePlayerState(GAME_ID, "Alice"));
+
+            // Cleanup-expired game gets 404.
+            Game liveNotOver = viewGame(GamePhase.FLOP, null, false, ReadyGateState.CLOSED,
+                    Map.of(), viewPlayers(false), false);
+            liveNotOver.scheduleTask(ScheduledGameTask.CLEANUP, VIEW_NOW_MS);
+            activeGames.replace(liveNotOver);
+            assertThrows(ResourceNotFoundException.class,
+                    () -> gameStateService.getLivePublicGameState(GAME_ID, "Alice"));
+        });
+
+        try (LockLease _ = roomCoordinator.acquire("missing-game")) {
+            assertThrows(ResourceNotFoundException.class,
+                    () -> gameStateService.getLivePublicGameState("missing-game", "Alice"));
+            assertThrows(ResourceNotFoundException.class,
+                    () -> gameStateService.getLivePrivatePlayerState("missing-game", "Alice"));
+        }
     }
 
     /**

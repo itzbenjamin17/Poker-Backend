@@ -45,7 +45,7 @@ final class LifecycleTestFixture {
             MutableClock clock,
             GameTimingProperties timings) {
         this.messagingTemplate = messagingTemplate;
-        gameStateService = new GameStateService(roomService, messagingTemplate, clock);
+        gameStateService = new GameStateService(roomService, activeGames, messagingTemplate, clock);
         timerRegistry = new GameTimerRegistry(taskScheduler, clock);
         AtomicReference<GameLifecycleService> lifecycleRef = new AtomicReference<>();
         @SuppressWarnings("unchecked")

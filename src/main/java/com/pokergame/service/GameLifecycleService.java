@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -255,54 +254,6 @@ public class GameLifecycleService {
         }
         return game.getPlayers().stream()
                 .anyMatch(player -> playerName.equals(player.getName()) && !player.isOut());
-    }
-
-    /**
-     * Returns whether {@code playerName} is on the roster of {@code gameId} and permitted to read
-     * table snapshots, including busted ({@code isOut}) players spectating the rest of the match.
-     * Caller must hold the room lock.
-     *
-     * @param gameId     the unique ID of the game
-     * @param playerName the player name to check
-     * @return {@code true} if the player is present on the game roster
-     */
-    public boolean canViewGame(String gameId, String playerName) {
-        if (gameId == null || playerName == null) {
-            return false;
-        }
-        roomCoordinator.assertHeldByCurrentThread(gameId);
-        Game game = activeGames.get(gameId);
-        return game != null && game.findPlayerByName(playerName) != null;
-    }
-
-    /**
-     * Verifies that {@code membershipId} matches the active session membership for
-     * {@code playerName} in {@code gameId}.
-     * Caller must hold the room lock.
-     *
-     * @param gameId       the unique ID of the room/game
-     * @param playerName   the authenticated player name
-     * @param membershipId the membership ID claimed by the request token
-     * @throws AccessDeniedException     if membership claims are blank or do not match the room
-     * @throws ResourceNotFoundException if the room does not exist
-     */
-    public void validatePlayerMembership(String gameId, String playerName, String membershipId) {
-        if (membershipId == null || membershipId.isBlank()
-                || playerName == null || playerName.isBlank()
-                || gameId == null) {
-            throw new AccessDeniedException("Token membership is stale or invalid.");
-        }
-        roomCoordinator.assertHeldByCurrentThread(gameId);
-        Room room = roomService.getRoom(gameId);
-        if (room == null) {
-            throw new ResourceNotFoundException("Room not found");
-        }
-        String activeMembershipId = room.getMembershipId(playerName);
-        if (activeMembershipId == null || !activeMembershipId.equals(membershipId)) {
-            logger.warn("Rejecting request: stale or mismatched membership for player {} in game {} "
-                    + "(token: {}, active: {})", playerName, gameId, membershipId, activeMembershipId);
-            throw new AccessDeniedException("Token membership is stale or invalid.");
-        }
     }
 
     /**

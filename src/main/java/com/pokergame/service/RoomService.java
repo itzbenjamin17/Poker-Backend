@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -297,6 +298,35 @@ public class RoomService {
         requireNonNull(roomId, "roomId must not be null");
         roomCoordinator.assertHeldByCurrentThread(roomId);
         broadcastRoomState(roomId, getRoomData(roomId));
+    }
+
+    /**
+     * Verifies that {@code membershipId} matches the active session membership for
+     * {@code playerName} in {@code roomId}.
+     * Caller must hold the room lock.
+     *
+     * @param roomId       the unique ID of the room
+     * @param playerName   the authenticated player name
+     * @param membershipId the membership ID claimed by the request token
+     * @throws AccessDeniedException     if membership claims are blank or do not match the room
+     * @throws ResourceNotFoundException if the room does not exist
+     */
+    public void validatePlayerMembership(String roomId, String playerName, String membershipId) {
+        if (membershipId == null || membershipId.isBlank()
+                || playerName == null || playerName.isBlank()
+                || roomId == null) {
+            throw new AccessDeniedException("Token membership is stale or invalid.");
+        }
+        roomCoordinator.assertHeldByCurrentThread(roomId);
+        Room room = rooms.get(roomId);
+        if (room == null) {
+            throw new ResourceNotFoundException("Room not found");
+        }
+        if (!room.isActiveMembership(playerName, membershipId)) {
+            logger.warn("Rejecting request: stale or mismatched membership for player {} in room {} "
+                    + "(token: {}, active: {})", playerName, roomId, membershipId, room.getMembershipId(playerName));
+            throw new AccessDeniedException("Token membership is stale or invalid.");
+        }
     }
 
     /**

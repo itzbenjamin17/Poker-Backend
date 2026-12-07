@@ -13,6 +13,7 @@ import com.pokergame.enums.ReadyGateState;
 import com.pokergame.enums.RejectedAction;
 import com.pokergame.enums.ScheduledGameTask;
 import com.pokergame.exception.ResourceNotFoundException;
+import com.pokergame.exception.UnauthorisedActionException;
 import com.pokergame.model.Card;
 import com.pokergame.model.Game;
 import com.pokergame.model.HandPayout;
@@ -44,16 +45,51 @@ public class GameStateService {
     static final String AUTO_ADVANCE_MESSAGE = "All in: dealing the remaining cards...";
 
     private final RoomService roomService;
+    private final ActiveGameRegistry activeGames;
     private final SimpMessagingTemplate messagingTemplate;
     private final Clock clock;
 
-    public GameStateService(
+    GameStateService(
             RoomService roomService,
+            ActiveGameRegistry activeGames,
             SimpMessagingTemplate messagingTemplate,
             Clock clock) {
         this.roomService = roomService;
+        this.activeGames = activeGames;
         this.messagingTemplate = messagingTemplate;
         this.clock = clock;
+    }
+
+    /**
+     * Builds the live public game-state snapshot for {@code playerName} after verifying that the
+     * game exists, has not expired or finished, and includes {@code playerName} on its roster
+     * (including eliminated spectators). Caller must hold the room lock.
+     *
+     * @param gameId     the unique ID of the game
+     * @param playerName the authenticated player's name
+     * @return live public game-state response
+     * @throws ResourceNotFoundException   if the game or room does not exist, expired, or finished
+     * @throws UnauthorisedActionException if {@code playerName} is no longer on the game roster
+     */
+    public PublicGameStateResponse getLivePublicGameState(String gameId, String playerName) {
+        Game game = requireViewableLiveGame(gameId, playerName);
+        return getPublicGameStateSnapshot(game);
+    }
+
+    /**
+     * Builds the live private hole-card snapshot for {@code playerName} after verifying that the
+     * game exists, has not expired or finished, and includes {@code playerName} on its roster
+     * (including eliminated spectators). Caller must hold the room lock.
+     *
+     * @param gameId     the unique ID of the game
+     * @param playerName the authenticated player's name
+     * @return live private state containing the player's hole cards
+     * @throws ResourceNotFoundException   if the game or room does not exist, expired, or finished
+     * @throws UnauthorisedActionException if {@code playerName} is no longer on the game roster
+     */
+    public PrivatePlayerState getLivePrivatePlayerState(String gameId, String playerName) {
+        Game game = requireViewableLiveGame(gameId, playerName);
+        return getPrivatePlayerStateSnapshot(game, playerName);
     }
 
     /**
@@ -438,6 +474,22 @@ public class GameStateService {
                 .readyGateState(ReadyGateState.CLOSED)
                 .gameEnd(gameEnd)
                 .build();
+    }
+
+    private Game requireViewableLiveGame(String gameId, String playerName) {
+        requireNonNull(gameId, "gameId must not be null");
+        requireNonNull(playerName, "playerName must not be null");
+        Game game = activeGames.get(gameId);
+        if (game == null || game.isCleanupExpired(clock.millis())) {
+            throw new ResourceNotFoundException("Game not found");
+        }
+        if (game.findPlayerByName(playerName) == null) {
+            throw new UnauthorisedActionException("You are no longer part of this game.");
+        }
+        if (game.isGameOver()) {
+            throw new ResourceNotFoundException("Game not found");
+        }
+        return game;
     }
 
     private Room requireRoom(String gameId) {

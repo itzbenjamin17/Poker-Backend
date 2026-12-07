@@ -1,6 +1,5 @@
 package com.pokergame.service;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -61,7 +60,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.TaskScheduler;
-import org.springframework.security.access.AccessDeniedException;
 
 /**
  * Unit tests for {@link GameLifecycleService} lifecycle orchestration, room-lock concurrency,
@@ -443,16 +441,10 @@ class GameLifecycleServiceTest {
             assertThrows(IllegalStateException.class, () -> gameLifecycleService.getGame("missing"));
             assertThrows(IllegalStateException.class, () -> gameLifecycleService.gameExists("missing"));
             assertThrows(IllegalStateException.class, () -> gameLifecycleService.playerExistsInGame("missing", "Host"));
-            assertThrows(IllegalStateException.class, () -> gameLifecycleService.canViewGame("missing", "Host"));
             assertThrows(IllegalStateException.class, () -> gameLifecycleService.getGameReview("missing", "Host"));
-            assertThrows(IllegalStateException.class,
-                    () -> gameLifecycleService.validatePlayerMembership("missing", "Host", "mem-1"));
             assertFalse(withRoomLock("missing", () -> gameLifecycleService.gameExists("missing")));
             assertFalse(gameLifecycleService.playerExistsInGame(null, "Host"));
             assertFalse(gameLifecycleService.playerExistsInGame(ROOM_ID, null));
-            assertFalse(gameLifecycleService.canViewGame(null, "Host"));
-            assertFalse(gameLifecycleService.canViewGame(ROOM_ID, null));
-
 
             Player active = new Player("Alice", "p1", 100);
             Player out = new Player("Bob", "p2", 0);
@@ -473,40 +465,12 @@ class GameLifecycleServiceTest {
             Game lockedGame = mock(Game.class);
             when(lockedGame.getGameId()).thenReturn("mock-locked");
             when(lockedGame.getPlayers()).thenReturn(verifiedList);
-            when(lockedGame.findPlayerByName("Alice")).thenReturn(active);
-            when(lockedGame.findPlayerByName("Bob")).thenReturn(out);
             withRoomLock("mock-locked", () -> {
                 activeGames.replace(lockedGame);
                 assertTrue(gameLifecycleService.playerExistsInGame("mock-locked", "Alice"));
                 assertFalse(gameLifecycleService.playerExistsInGame("mock-locked", "Bob"));
                 assertFalse(gameLifecycleService.playerExistsInGame("mock-locked", "Charlie"));
-                assertTrue(gameLifecycleService.canViewGame("mock-locked", "Alice"));
-                assertTrue(gameLifecycleService.canViewGame("mock-locked", "Bob"));
-                assertFalse(gameLifecycleService.canViewGame("mock-locked", "Charlie"));
             });
-        }
-
-        @Test
-        void validatePlayerMembership_EnforcesActiveMembershipAndBlankClaims() {
-            testRoom.setMembershipId("Host", "mem-1");
-            when(roomService.getRoom(ROOM_ID)).thenReturn(testRoom);
-
-            withRoomLock(ROOM_ID, () -> {
-                assertDoesNotThrow(() -> gameLifecycleService.validatePlayerMembership(ROOM_ID, "Host", "mem-1"));
-                assertThrows(AccessDeniedException.class,
-                        () -> gameLifecycleService.validatePlayerMembership(ROOM_ID, "Host", "wrong"));
-                assertThrows(AccessDeniedException.class,
-                        () -> gameLifecycleService.validatePlayerMembership(ROOM_ID, "Host", " "));
-                assertThrows(AccessDeniedException.class,
-                        () -> gameLifecycleService.validatePlayerMembership(ROOM_ID, "", "mem-1"));
-            });
-            withRoomLock("missing-room", () -> {
-                ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class,
-                        () -> gameLifecycleService.validatePlayerMembership("missing-room", "Host", "mem-1"));
-                assertEquals("Room not found", ex.getMessage());
-            });
-            assertThrows(AccessDeniedException.class,
-                    () -> gameLifecycleService.validatePlayerMembership(null, "Host", "mem-1"));
         }
 
     }

@@ -185,8 +185,7 @@ public class WebSocketEventListener {
                 if (playerPrincipal.membershipId() != null && !playerPrincipal.membershipId().isBlank()) {
                     Room currentRoom = roomService.getRoom(roomId);
                     if (currentRoom != null) {
-                        if (!currentRoom.hasPlayer(playerName)
-                                || !playerPrincipal.membershipId().equals(currentRoom.getMembershipId(playerName))) {
+                        if (!currentRoom.isActiveMembership(playerName, playerPrincipal.membershipId())) {
                             unregisterActiveSession(playerPrincipal, sessionId);
                             logger.debug("Ignoring WebSocket disconnect for stale membership of player {} in room {}",
                                     playerName, roomId);
@@ -267,14 +266,10 @@ public class WebSocketEventListener {
             if (room == null) {
                 return;
             }
-            if (!room.hasPlayer(playerName)) {
+            if (!room.isActiveMembership(playerName, membershipId)) {
                 return;
             }
-            String currentMemId = room.getMembershipId(playerName);
             boolean playerConnected = room.isPlayerConnected(playerName);
-            if (!Objects.equals(membershipId, currentMemId)) {
-                return;
-            }
 
             if (hasActiveSession(compositeName) || playerConnected) {
                 logger.debug("Player {} in room {} already connected; skipping initial disconnect registration",

@@ -87,6 +87,9 @@ class LifecycleCoordinationIT {
     private GameLifecycleService gameLifecycleService;
 
     @Autowired
+    private GameStateService gameStateService;
+
+    @Autowired
     private PlayerActionService playerActionService;
 
     @Autowired
@@ -161,7 +164,13 @@ class LifecycleCoordinationIT {
             assertThatThrownBy(() -> gameLifecycleService.playerExistsInGame(roomId, "Host"))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("does not hold room lock for room: " + roomId);
-            assertThatThrownBy(() -> gameLifecycleService.validatePlayerMembership(roomId, "Host", "mem"))
+            assertThatThrownBy(() -> roomService.validatePlayerMembership(roomId, "Host", "mem"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("does not hold room lock for room: " + roomId);
+            assertThatThrownBy(() -> gameStateService.getLivePublicGameState(roomId, "Host"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("does not hold room lock for room: " + roomId);
+            assertThatThrownBy(() -> gameStateService.getLivePrivatePlayerState(roomId, "Host"))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("does not hold room lock for room: " + roomId);
 

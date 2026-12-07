@@ -10,7 +10,7 @@ Previously, JWT tokens were checked only for a valid cryptographic signature and
 
 1. **Per-Join Membership Pass**: Every time a player creates or joins a room, `Room` generates a fresh random UUID (`membershipId`) and stores it in `Room.playerMembershipIds`.
 2. **Token Claim & Private Message Routing**: Embed `membershipId` inside the player's JWT token and expose it on `PlayerPrincipal`. `PlayerPrincipal.getName()` formats the user's WebSocket routing identity as `playerName:roomId:membershipId` so an old WebSocket connection left open after leaving a room can never receive a newer session's `/user/queue/private` hole-card messages.
-3. **Request & Frame Check**: In `GameLifecycleService.validatePlayerMembership()` and `WebSocketAuthInterceptor`, compare the JWT's `membershipId` against `room.getMembershipId(playerName)`. If the player is no longer in the room or the `membershipId` does not match, reject the request immediately.
+3. **Request & Frame Check**: In `RoomService.validatePlayerMembership()` and `WebSocketAuthInterceptor`, check active membership via `room.isActiveMembership(playerName, membershipId)`. If the player is no longer in the room or the `membershipId` does not match, reject the request immediately.
 
 ## Consequences
 
