@@ -199,7 +199,6 @@ class RoomSnapshotMapperTest {
         assertEquals(19, restored.getStateRevision(), "Persisted same-hand public revision must survive restart");
         String json = new String(snapshot, StandardCharsets.UTF_8);
         assertTrue(json.contains("\"stateRevision\":19"));
-        assertFalse(json.contains("schemaVersion"));
     }
 
     @Test
@@ -293,7 +292,6 @@ class RoomSnapshotMapperTest {
 
         byte[] snapshot = mapper.serialize(mapper.captureSnapshot(room, game));
         String json = new String(snapshot, StandardCharsets.UTF_8);
-        assertFalse(json.contains("schemaVersion"));
         assertTrue(json.contains("\"gameEndResult\""));
         assertTrue(json.contains("\"winner\":\"Alice\""));
         assertTrue(json.contains("\"winnerChips\":2000"));
@@ -425,7 +423,6 @@ class RoomSnapshotMapperTest {
         byte[] snapshot = mapper.serialize(mapper.captureSnapshot(room, null));
         String json = new String(snapshot, StandardCharsets.UTF_8);
         assertTrue(json.contains("\"inactivityDeadlineEpochMs\":null"));
-        assertFalse(json.contains("schemaVersion"));
 
         RecoveredRoom recovered = mapper.deserialize(snapshot);
         assertFalse(recovered.deleted());

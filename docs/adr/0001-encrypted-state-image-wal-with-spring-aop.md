@@ -23,12 +23,12 @@ Exact clock deadlines for scheduled tasks and reconnect windows are saved inside
 - Different rooms can save to disk in parallel, while changes to the same room run one at a time.
 - Half-written records at the end of a file after a sudden crash are safely recovered, while corruption earlier in the file or missing encryption keys fail safely.
 - Log compaction rewrites the latest room snapshot under the current encryption key, and permanent room cleanup deletes the `.wal` file.
-- Runtime disk or serialization failures do not block valid gameplay or flip the server's readiness probe. If a service method throws a domain or validation error, the in-memory `Room` and `Game` are rolled back to their pre-change snapshot (or removed) so memory never stays half-updated. The persistence health check reports `MEMORY_ONLY` and the count of unsaved rooms while gameplay stays online. Stopping the server before background retries catch up can lose those unsaved in-memory changes. Missing keys or unreadable storage directories stop startup, whereas a single corrupted `.wal` file or unparseable snapshot is quarantined to `<roomId>.wal.corrupted` so healthy rooms still recover. The save format is unversioned and parsed strictly so stale snapshots fail cleanly rather than loading partial state.
-- This design is built for a single server and does not support multiple server instances writing to the same files, cross-node failover, historical hand archives, or live schema migration.
+- Runtime disk or serialization failures do not block valid gameplay or flip the server's readiness probe. If a service method throws a domain or validation error, the in-memory `Room` and `Game` are rolled back to their pre-change snapshot (or removed) so memory never stays half-updated. The persistence health check reports `MEMORY_ONLY` and the count of unsaved rooms while gameplay stays online. Stopping the server before background retries catch up can lose those unsaved in-memory changes. Missing keys or unreadable storage directories stop startup, whereas a single corrupted `.wal` file or unparseable snapshot is quarantined to `<roomId>.wal.corrupted` so healthy rooms still recover.
+- This design is built for a single server and does not support multiple server instances writing to the same files, cross-node failover, or historical hand archives.
 
 ## Alternatives rejected
 
 - Replaying player commands or events: random shuffles, IDs, clock times, and background timers make exact state recovery unreliable.
-- Serializing live Java domain objects directly: leaks runtime helpers (locks, schedulers) into save files and breaks compatibility whenever internal fields change.
+- Serializing live Java domain objects directly: leaks runtime helpers (locks, schedulers) into save files.
 - Introducing an external database: adds operational complexity beyond what a single-server ephemeral poker table needs.
 - Unencrypted save files: exposes room passwords, private hole cards, and remaining deck order to anyone who can read the filesystem.
