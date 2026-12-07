@@ -35,7 +35,7 @@ class PlayerDepartureHandler {
     private final RoomService roomService;
     private final GameStateService gameStateService;
     private final GameCompletionHandler completionHandler;
-    private final GameReadinessCoordinator readinessCoordinator;
+    private final HandProgressionService handProgression;
     private final GameTimerRegistry timerRegistry;
     private final ActiveGameRegistry activeGames;
     private final Clock clock;
@@ -45,7 +45,7 @@ class PlayerDepartureHandler {
             RoomService roomService,
             GameStateService gameStateService,
             GameCompletionHandler completionHandler,
-            GameReadinessCoordinator readinessCoordinator,
+            HandProgressionService handProgression,
             GameTimerRegistry timerRegistry,
             ActiveGameRegistry activeGames,
             Clock clock,
@@ -53,7 +53,7 @@ class PlayerDepartureHandler {
         this.roomService = roomService;
         this.gameStateService = gameStateService;
         this.completionHandler = completionHandler;
-        this.readinessCoordinator = readinessCoordinator;
+        this.handProgression = handProgression;
         this.timerRegistry = timerRegistry;
         this.activeGames = activeGames;
         this.clock = clock;
@@ -108,7 +108,7 @@ class PlayerDepartureHandler {
             gameStateService.broadcastGameState(game);
         }
 
-        readinessCoordinator.completeReadyCountdownIfEveryoneReady(game);
+        handProgression.completeReadyCountdownIfEveryoneReady(game);
     }
 
     /**
@@ -147,7 +147,7 @@ class PlayerDepartureHandler {
                 }
                 if (game.getReadyGateState() == ReadyGateState.WAITING_FOR_PLAYERS
                         && game.getReadyEligibleCount() >= Room.MIN_PLAYERS) {
-                    readinessCoordinator.openReadyGate(game);
+                    handProgression.openReadyGate(game);
                 }
             }
         }
@@ -335,10 +335,10 @@ class PlayerDepartureHandler {
         if (game.getCurrentPhase() == GamePhase.SHOWDOWN || game.isReadyCountdownActive()) {
             gameStateService.broadcastGameState(game);
         } else {
-            readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(game, game.advanceAfterPlayerRemoval(), false);
+            handProgression.applyTurnOutcome(game, game.advanceAfterPlayerRemoval(), false);
         }
 
-        readinessCoordinator.completeReadyCountdownIfEveryoneReady(game);
+        handProgression.completeReadyCountdownIfEveryoneReady(game);
     }
 
     // Keeps the current host if still present, or otherwise picks the first remaining connected

@@ -91,7 +91,7 @@ class GameLifecycleServiceTest {
     private LifecycleTestFixture fixture;
     private RoomCoordinator roomCoordinator;
     private ActiveGameRegistry activeGames;
-    private GameReadinessCoordinator readinessCoordinator;
+    private HandProgressionService handProgression;
     private GameLifecycleService gameLifecycleService;
     private Room testRoom;
 
@@ -113,7 +113,7 @@ class GameLifecycleServiceTest {
                 TestTimings.game(gameEndDisplayMs, roundEndDisplayMs, readyCountdownMs));
         roomCoordinator = fixture.roomCoordinator;
         activeGames = fixture.activeGames;
-        readinessCoordinator = fixture.readinessCoordinator;
+        handProgression = fixture.handProgression;
         gameLifecycleService = fixture.gameLifecycleService;
     }
 
@@ -158,7 +158,7 @@ class GameLifecycleServiceTest {
     private Game gameWithReadyCountdown() {
         Game game = createShowdownGame();
         withRoomLock(ROOM_ID, () ->
-                readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(game, new TurnOutcome(TurnOutcomeType.SHOWDOWN, null), false));
+                handProgression.applyTurnOutcome(game, new TurnOutcome(TurnOutcomeType.SHOWDOWN, null), false));
         return game;
     }
 
@@ -342,7 +342,7 @@ class GameLifecycleServiceTest {
             game.getPlayers().forEach(player -> setPlayerChips(player, 100));
             HandPayout settled = game.getLastHandPayout();
             withRoomLock(roomId, () -> {
-                readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(
+                handProgression.applyTurnOutcome(
                         game, new TurnOutcome(TurnOutcomeType.SHOWDOWN, null), false);
             });
             long readyDeadline = game.getReadyCountdownDeadlineEpochMs();
@@ -372,7 +372,7 @@ class GameLifecycleServiceTest {
         void readyTimeout_StaleDeadlineAndWaitingTransitionAndExpiry() {
             wireLifecycle(DEFAULT_GAME_END_DISPLAY_MS, DEFAULT_ROUND_END_DISPLAY_MS, 60_000L);
             Game game = createShowdownGame();
-            withRoomLock(ROOM_ID, () -> readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(
+            withRoomLock(ROOM_ID, () -> handProgression.applyTurnOutcome(
                     game, new TurnOutcome(TurnOutcomeType.SHOWDOWN, null), false));
             long currentDeadline = game.getReadyCountdownDeadlineEpochMs();
             long hand = game.getHandNumber();
@@ -623,7 +623,7 @@ class GameLifecycleServiceTest {
 
             Game game = getGameLocked(ROOM_ID);
             dealBoardAndShowdown(game);
-            withRoomLock(ROOM_ID, () -> readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(
+            withRoomLock(ROOM_ID, () -> handProgression.applyTurnOutcome(
                     game, new TurnOutcome(TurnOutcomeType.SHOWDOWN, null), false));
 
             // Advance clock 5s and mark first player ready -> extends inactivity deadline & schedules replacement
@@ -660,7 +660,7 @@ class GameLifecycleServiceTest {
         void startedReadyCallbackCannotExpireReplacementWithSameDeadline() {
             wireLifecycle(DEFAULT_GAME_END_DISPLAY_MS, DEFAULT_ROUND_END_DISPLAY_MS, 5_000L);
             Game game = createShowdownGame();
-            withRoomLock(ROOM_ID, () -> readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(
+            withRoomLock(ROOM_ID, () -> handProgression.applyTurnOutcome(
                     game, new TurnOutcome(TurnOutcomeType.SHOWDOWN, null), false));
             long deadline = game.getReadyCountdownDeadlineEpochMs();
             long oldVersion = game.getTimerVersion(ScheduledGameTask.READY_TIMEOUT);
@@ -684,7 +684,7 @@ class GameLifecycleServiceTest {
             testRoom.addPlayer("Player3");
             withRoomLock(ROOM_ID, () -> gameLifecycleService.createGameFromRoom(ROOM_ID));
             Game game = getGameLocked(ROOM_ID);
-            withRoomLock(ROOM_ID, () -> readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(
+            withRoomLock(ROOM_ID, () -> handProgression.applyTurnOutcome(
                     game, new TurnOutcome(TurnOutcomeType.AUTO_ADVANCING, null), true));
             long capturedDeadline = game.getScheduledTaskTime(ScheduledGameTask.AUTO_ADVANCE);
             long capturedHand = game.getHandNumber();
@@ -831,9 +831,9 @@ class GameLifecycleServiceTest {
                 try (LockLease _ = roomCoordinator.acquire(ROOM_ID)) {
                     TurnOutcome autoAdvance = new TurnOutcome(TurnOutcomeType.AUTO_ADVANCING, null);
                     firstSchedule = executor.submit(() -> withRoomLock(ROOM_ID,
-                            () -> readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(game, autoAdvance, false)));
+                            () -> handProgression.applyTurnOutcome(game, autoAdvance, false)));
                     secondSchedule = executor.submit(() -> withRoomLock(ROOM_ID,
-                            () -> readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(game, autoAdvance, false)));
+                            () -> handProgression.applyTurnOutcome(game, autoAdvance, false)));
                     Awaitility.await().atMost(Duration.ofSeconds(5))
                             .until(() -> roomCoordinator.lockReservationCount(ROOM_ID) == 3);
                     assertEquals(timerVersionBefore, game.getTimerVersion(task));

@@ -28,7 +28,7 @@ public class PlayerActionService {
     private final ActiveGameRegistry activeGames;
     private final GameCompletionHandler completionHandler;
     private final GameTaskScheduler taskScheduler;
-    private final GameReadinessCoordinator readinessCoordinator;
+    private final HandProgressionService handProgression;
     private final GameStateService gameStateService;
     private final Clock clock;
 
@@ -36,13 +36,13 @@ public class PlayerActionService {
             ActiveGameRegistry activeGames,
             GameCompletionHandler completionHandler,
             GameTaskScheduler taskScheduler,
-            GameReadinessCoordinator readinessCoordinator,
+            HandProgressionService handProgression,
             GameStateService gameStateService,
             Clock clock) {
         this.activeGames = activeGames;
         this.completionHandler = completionHandler;
         this.taskScheduler = taskScheduler;
-        this.readinessCoordinator = readinessCoordinator;
+        this.handProgression = handProgression;
         this.gameStateService = gameStateService;
         this.clock = clock;
     }
@@ -132,6 +132,6 @@ public class PlayerActionService {
                     gameId, currentPlayer.getName(), outcome.playerActionNotice());
         }
 
-        readinessCoordinator.applyTurnOutcomeAndOpenReadyGateIfNeeded(game, outcome, true);
+        handProgression.applyTurnOutcome(game, outcome, true);
     }
 }

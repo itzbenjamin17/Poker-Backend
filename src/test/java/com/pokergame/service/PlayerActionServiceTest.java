@@ -65,7 +65,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
  * <p>The game registry and the games are real and every call runs under the room lock, as the
  * durable-mutation boundary does in production; only the collaborators that follow the action
  * (timers, readiness, broadcasts) are mocked. Progression is asserted through the
- * {@link TurnOutcome} handed to {@link GameReadinessCoordinator}.</p>
+ * {@link TurnOutcome} handed to {@link HandProgressionService}.</p>
  */
 @Tag("unit")
 @DisplayName("Player action service")
@@ -79,7 +79,7 @@ class PlayerActionServiceTest {
     private GameTaskScheduler taskScheduler;
 
     @Mock
-    private GameReadinessCoordinator readinessCoordinator;
+    private HandProgressionService handProgression;
 
     @Mock
     private GameStateService gameStateService;
@@ -101,7 +101,7 @@ class PlayerActionServiceTest {
         roomCoordinator = new RoomCoordinator();
         activeGames = new ActiveGameRegistry(roomCoordinator);
         playerActionService = new PlayerActionService(
-                activeGames, completionHandler, taskScheduler, readinessCoordinator, gameStateService, FIXED_CLOCK);
+                activeGames, completionHandler, taskScheduler, handProgression, gameStateService, FIXED_CLOCK);
         testPlayers = new ArrayList<>();
         testPlayers.add(player("Player1", 1000));
         testPlayers.add(player("Player2", 1000));
@@ -147,8 +147,8 @@ class PlayerActionServiceTest {
     /** Returns the outcome types handed to the readiness coordinator for {@code game}, in call order. */
     private List<TurnOutcomeType> outcomeTypes(Game game) {
         ArgumentCaptor<TurnOutcome> captor = ArgumentCaptor.forClass(TurnOutcome.class);
-        verify(readinessCoordinator, atLeastOnce())
-                .applyTurnOutcomeAndOpenReadyGateIfNeeded(same(game), captor.capture(), eq(true));
+        verify(handProgression, atLeastOnce())
+                .applyTurnOutcome(same(game), captor.capture(), eq(true));
         return captor.getAllValues().stream().map(TurnOutcome::type).toList();
     }
 
@@ -168,7 +168,7 @@ class PlayerActionServiceTest {
                 () -> process("missing-game", new PlayerActionRequest(PlayerAction.CALL, 0), "Player1"));
 
         assertTrue(exception.getMessage().contains("Game not found"));
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -185,7 +185,7 @@ class PlayerActionServiceTest {
         assertEquals("GAME_FINISHED", exception.actionErrorCode());
         assertEquals(chipsBefore, totalChipsIncludingPot(testGame));
         assertFalse(testGame.getCurrentPlayer().hasFolded());
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -207,7 +207,7 @@ class PlayerActionServiceTest {
         assertEquals("HAND_COMPLETE", exception.actionErrorCode());
         int finalChips = testPlayers.stream().mapToInt(Player::getChips).sum();
         assertEquals(initialChips, finalChips);
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -225,7 +225,7 @@ class PlayerActionServiceTest {
         assertTrue(exception.getMessage().contains("not your turn"));
         assertTrue(exception.getMessage().contains(currentName));
         assertEquals(potBefore, testGame.getPot());
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -241,7 +241,7 @@ class PlayerActionServiceTest {
         assertEquals("DISCONNECTED", exception.actionErrorCode());
         assertTrue(exception.getMessage().toLowerCase().contains("reconnect"));
         assertEquals(potBefore, testGame.getPot());
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -257,7 +257,7 @@ class PlayerActionServiceTest {
         assertEquals("Actions are not allowed while the game is auto-advancing.", exception.getMessage());
         assertEquals("HAND_ADVANCING", exception.actionErrorCode());
         assertEquals(chipsBefore, currentPlayer.getChips());
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -272,7 +272,7 @@ class PlayerActionServiceTest {
         assertEquals("No action specified. Please select an action", exception.getMessage());
         assertEquals(chipsBefore, currentPlayer.getChips());
         assertEquals(currentPlayer, testGame.getCurrentPlayer());
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -284,7 +284,7 @@ class PlayerActionServiceTest {
                 () -> process(GAME_ID, null, playerName));
 
         assertEquals("actionRequest must not be null", exception.getMessage());
-        verifyNoInteractions(completionHandler, readinessCoordinator, gameStateService);
+        verifyNoInteractions(completionHandler, handProgression, gameStateService);
     }
 
     @Test
@@ -304,7 +304,7 @@ class PlayerActionServiceTest {
         assertEquals("GAME_EXPIRED", exception.actionErrorCode());
         assertEquals(chipsBefore, currentPlayer.getChips());
         verify(completionHandler, never()).abandonGameDueToInactivity(GAME_ID);
-        verifyNoInteractions(taskScheduler, readinessCoordinator, gameStateService);
+        verifyNoInteractions(taskScheduler, handProgression, gameStateService);
     }
 
     @Test
@@ -338,7 +338,7 @@ class PlayerActionServiceTest {
                 () -> process(PlayerAction.CALL, 0, testPlayers.getFirst().getName()));
 
         assertEquals("TURN_EXPIRED", exception.actionErrorCode());
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @ParameterizedTest
@@ -361,7 +361,7 @@ class PlayerActionServiceTest {
         assertEquals("INSUFFICIENT_CHIPS", exception.actionErrorCode());
         assertEquals("You only have " + chips + " chips (you entered " + (chips + 1) + ").", exception.actionErrorMessage());
         assertEquals(chips, currentPlayer.getChips());
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -376,7 +376,7 @@ class PlayerActionServiceTest {
 
         assertEquals("MIN_RAISE", ex.actionErrorCode());
         assertEquals(chipsBefore, currentPlayer.getChips());
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -394,7 +394,7 @@ class PlayerActionServiceTest {
 
         assertEquals("RAISE_NOT_AVAILABLE", exception.actionErrorCode());
         assertFalse(currentPlayer.isAllIn());
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     @Test
@@ -410,7 +410,7 @@ class PlayerActionServiceTest {
         assertEquals("CHECK_NOT_AVAILABLE", exception.actionErrorCode());
         assertEquals(deadline, testGame.getScheduledTaskTime(ScheduledGameTask.TURN_TIMEOUT));
         verify(taskScheduler, never()).cancelTask(any(Game.class), eq(ScheduledGameTask.TURN_TIMEOUT));
-        verifyNoInteractions(readinessCoordinator, gameStateService);
+        verifyNoInteractions(handProgression, gameStateService);
     }
 
     // ==================== processPlayerAction - Actions ====================
@@ -682,7 +682,7 @@ class PlayerActionServiceTest {
         // Reach the flop through real play so there is no wager owed and CHECK is legal.
         playUntilPhaseAdvances(testGame);
         assertEquals(GamePhase.FLOP, testGame.getCurrentPhase());
-        clearInvocations(readinessCoordinator);
+        clearInvocations(handProgression);
         Player currentPlayer = testGame.getCurrentPlayer();
         int betBefore = currentPlayer.getCurrentBet();
 
@@ -781,8 +781,8 @@ class PlayerActionServiceTest {
     @Test
     @DisplayName("a real decision whose post-processing fails propagates without a fallback broadcast")
     void processPlayerAction_RealDecisionPostProcessingFails_ShouldPropagateWithoutFallbackBroadcast() {
-        doThrow(new IllegalStateException("progression failed")).when(readinessCoordinator)
-                .applyTurnOutcomeAndOpenReadyGateIfNeeded(eq(testGame), any(TurnOutcome.class), eq(true));
+        doThrow(new IllegalStateException("progression failed")).when(handProgression)
+                .applyTurnOutcome(eq(testGame), any(TurnOutcome.class), eq(true));
 
         Player currentPlayer = testGame.getCurrentPlayer();
         IllegalStateException exception = assertThrows(IllegalStateException.class,
@@ -827,8 +827,8 @@ class PlayerActionServiceTest {
             firstEntered.countDown();
             assertTrue(releaseFirst.await(15, TimeUnit.SECONDS), "the parked action was never released");
             return null;
-        }).doNothing().when(readinessCoordinator)
-                .applyTurnOutcomeAndOpenReadyGateIfNeeded(same(testGame), any(TurnOutcome.class), eq(true));
+        }).doNothing().when(handProgression)
+                .applyTurnOutcome(same(testGame), any(TurnOutcome.class), eq(true));
 
         PlayerActionRequest call = new PlayerActionRequest(PlayerAction.CALL, 0);
         ExecutorService executor = Executors.newFixedThreadPool(3);

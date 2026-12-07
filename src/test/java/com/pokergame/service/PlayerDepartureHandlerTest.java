@@ -100,7 +100,6 @@ class PlayerDepartureHandlerTest {
     private GameTaskScheduler scheduler;
     private GameCompletionHandler completionHandler;
     private HandProgressionService handProgression;
-    private GameReadinessCoordinator readinessCoordinator;
     private PlayerDepartureHandler departureHandler;
     private GameLifecycleService gameLifecycleService;
     private Room testRoom;
@@ -126,7 +125,6 @@ class PlayerDepartureHandlerTest {
         scheduler = fixture.scheduler;
         completionHandler = fixture.completionHandler;
         handProgression = fixture.handProgression;
-        readinessCoordinator = fixture.readinessCoordinator;
         departureHandler = fixture.departureHandler;
         gameLifecycleService = fixture.gameLifecycleService;
     }
@@ -179,7 +177,7 @@ class PlayerDepartureHandlerTest {
             game.dealTurn();
             game.dealRiver();
             game.conductShowdown();
-            readinessCoordinator.openReadyGate(game);
+            handProgression.openReadyGate(game);
         });
         return game;
     }
@@ -648,8 +646,8 @@ class PlayerDepartureHandlerTest {
                     new Player("Player2", "p2", 1000),
                     new Player("Player3", "p3", 1000)));
             withRoomLock(ROOM_ID, () -> {
-                readinessCoordinator.markPlayerReadyForNextHand(ROOM_ID, "Host");
-                readinessCoordinator.markPlayerReadyForNextHand(ROOM_ID, "Player2");
+                handProgression.markPlayerReadyForNextHand(ROOM_ID, "Host");
+                handProgression.markPlayerReadyForNextHand(ROOM_ID, "Player2");
             });
             assertTrue(game.isReadyCountdownActive());
             long handBefore = game.getHandNumber();
@@ -814,8 +812,8 @@ class PlayerDepartureHandlerTest {
                     new Player("Player2", "p2", 1000),
                     new Player("Player3", "p3", 1000)));
             withRoomLock(ROOM_ID, () -> {
-                readinessCoordinator.markPlayerReadyForNextHand(ROOM_ID, "Host");
-                readinessCoordinator.markPlayerReadyForNextHand(ROOM_ID, "Player2");
+                handProgression.markPlayerReadyForNextHand(ROOM_ID, "Host");
+                handProgression.markPlayerReadyForNextHand(ROOM_ID, "Player2");
             });
             assertTrue(game.isReadyCountdownActive());
             long handBefore = game.getHandNumber();
@@ -1497,7 +1495,7 @@ class PlayerDepartureHandlerTest {
         void removePlayers_ConcurrentWithPlayerAction_NonCurrentDisconnect_PreservesTurnIndex()
                 throws Exception {
             PlayerActionService playerActionService = new PlayerActionService(
-                    activeGames, completionHandler, scheduler, readinessCoordinator, fixture.gameStateService, mutableClock);
+                    activeGames, completionHandler, scheduler, handProgression, fixture.gameStateService, mutableClock);
             ConcurrentHashMap<String, Room> roomsById = new ConcurrentHashMap<>();
             when(roomService.getRoom(anyString())).thenAnswer(inv -> roomsById.get(inv.<String>getArgument(0)));
 

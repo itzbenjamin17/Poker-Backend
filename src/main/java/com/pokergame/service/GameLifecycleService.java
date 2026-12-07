@@ -37,7 +37,7 @@ public class GameLifecycleService {
     private final GameTimerRegistry timerRegistry;
     private final GameTaskScheduler taskScheduler;
     private final GameCompletionHandler completionHandler;
-    private final GameReadinessCoordinator readinessCoordinator;
+    private final HandProgressionService handProgression;
     private final PlayerDepartureHandler departureHandler;
     private final RoomCoordinator roomCoordinator;
     private final Clock clock;
@@ -49,7 +49,7 @@ public class GameLifecycleService {
             GameTimerRegistry timerRegistry,
             GameTaskScheduler taskScheduler,
             GameCompletionHandler completionHandler,
-            GameReadinessCoordinator readinessCoordinator,
+            HandProgressionService handProgression,
             PlayerDepartureHandler departureHandler,
             RoomCoordinator roomCoordinator,
             Clock clock,
@@ -59,7 +59,7 @@ public class GameLifecycleService {
         this.timerRegistry = timerRegistry;
         this.taskScheduler = taskScheduler;
         this.completionHandler = completionHandler;
-        this.readinessCoordinator = readinessCoordinator;
+        this.handProgression = handProgression;
         this.departureHandler = departureHandler;
         this.roomCoordinator = roomCoordinator;
         this.clock = clock;
@@ -138,7 +138,7 @@ public class GameLifecycleService {
         roomService.broadcastGameStarted(roomId);
 
         logger.info("Game created and started for room: {} with {} players", roomId, room.getPlayers().size());
-        readinessCoordinator.startNewHandAndOpenReadyGateIfNeeded(roomId);
+        handProgression.startNewHand(roomId);
         return roomId;
     }
 
@@ -204,10 +204,10 @@ public class GameLifecycleService {
         }
         switch (task) {
             case TURN_TIMEOUT -> departureHandler.handleTurnTimeout(game);
-            case AUTO_ADVANCE -> readinessCoordinator.applyAutoAdvanceTimeoutAndOpenReadyGateIfNeeded(game);
-            case READY_TIMEOUT -> readinessCoordinator.handleReadyTimeout(game, expectedRunAtEpochMs);
-            case NEW_HAND -> readinessCoordinator.startNewHandAndOpenReadyGateIfNeeded(gameId);
-            case READY_OPEN -> readinessCoordinator.openReadyGate(game);
+            case AUTO_ADVANCE -> handProgression.applyAutoAdvanceTimeout(game);
+            case READY_TIMEOUT -> handProgression.handleReadyTimeout(game, expectedRunAtEpochMs);
+            case NEW_HAND -> handProgression.startNewHand(gameId);
+            case READY_OPEN -> handProgression.openReadyGate(game);
             case GAME_END -> completionHandler.handleGameEnd(gameId);
             case CLEANUP -> completionHandler.deleteGameAndRoom(gameId);
         }
@@ -338,7 +338,7 @@ public class GameLifecycleService {
      */
     @DurableMutation
     public void markPlayerReadyForNextHand(@GameId String gameId, String playerName) {
-        readinessCoordinator.markPlayerReadyForNextHand(gameId, playerName);
+        handProgression.markPlayerReadyForNextHand(gameId, playerName);
     }
 
     /**
@@ -349,7 +349,7 @@ public class GameLifecycleService {
      */
     @DurableMutation
     public void unmarkPlayerReadyForNextHand(@GameId String gameId, String playerName) {
-        readinessCoordinator.unmarkPlayerReadyForNextHand(gameId, playerName);
+        handProgression.unmarkPlayerReadyForNextHand(gameId, playerName);
     }
 
     /**

@@ -22,7 +22,7 @@ import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.TaskScheduler;
 
 /**
- * Wires the real lifecycle collaborators (registry, timers, hand progression, readiness,
+ * Wires the real lifecycle collaborators (registry, timers, hand progression,
  * departures, completion, and {@link GameStateService}) over mocked room, broker, and task-scheduler
  * edges so lifecycle tests assert the messages that reach the broker.
  */
@@ -34,7 +34,6 @@ final class LifecycleTestFixture {
     final GameTaskScheduler scheduler;
     final GameCompletionHandler completionHandler;
     final HandProgressionService handProgression;
-    final GameReadinessCoordinator readinessCoordinator;
     final PlayerDepartureHandler departureHandler;
     final GameLifecycleService gameLifecycleService;
     private final SimpMessagingTemplate messagingTemplate;
@@ -57,16 +56,13 @@ final class LifecycleTestFixture {
         completionHandler = new GameCompletionHandler(
                 activeGames, roomService, gameStateService, timerRegistry, scheduler, clock, timings);
         handProgression = new HandProgressionService(
-                activeGames, timerRegistry, scheduler, completionHandler, gameStateService, timings);
-        readinessCoordinator = new GameReadinessCoordinator(
-                activeGames, gameStateService, timerRegistry, scheduler,
-                completionHandler, handProgression, clock, timings);
+                activeGames, timerRegistry, scheduler, completionHandler, gameStateService, clock, timings);
         departureHandler = new PlayerDepartureHandler(
                 roomService, gameStateService, completionHandler,
-                readinessCoordinator, timerRegistry, activeGames, clock, timings);
+                handProgression, timerRegistry, activeGames, clock, timings);
         gameLifecycleService = new GameLifecycleService(
                 roomService, activeGames, timerRegistry, scheduler,
-                completionHandler, readinessCoordinator, departureHandler,
+                completionHandler, handProgression, departureHandler,
                 roomCoordinator, clock, timings);
         lifecycleRef.set(gameLifecycleService);
     }
