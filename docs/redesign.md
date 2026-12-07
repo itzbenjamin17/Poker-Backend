@@ -14,6 +14,50 @@ Replace the tangle of shallow lifecycle services, Spring AOP mutations, scattere
 
 The work is a clean rewrite from the bottom up. Parts that are already good are copied across: the WAL store and keyring, security and rate limits, `HandEvaluator`, `PotCalculator` and `ShowdownResolver`. Old code is reference only; read it from the `../Poker-dev` worktree, from `git show dev:<path>`, or with IntelliJ's "Compare with Branch".
 
+### Old and new packages
+
+Old packages, from today's imports. `enums` and `exception` are left out, because almost every package imports them. Double arrows are import cycles. The dotted arrow is not an import: the AOP aspect wraps service methods at run time.
+
+```mermaid
+flowchart LR
+    controller --> service
+    advice --> service
+    controller --> security
+    advice --> security
+    controller --> dto
+    advice --> dto
+    config <-->|cycle| service
+    config --> security
+    config --> model
+    service --> model
+    service --> dto
+    service --> security
+    service --> persistence
+    persistence --> model
+    persistence --> dto
+    model <-->|cycle| dto
+    security <-->|cycle| util
+    persistence -.->|AOP aspect wraps| service
+```
+
+New packages. Solid arrows are imports and all point one way. Dotted arrows are interfaces: the package at the tail implements an interface that the package at the head owns.
+
+```mermaid
+flowchart LR
+    web --> runtime
+    web --> room
+    web --> views
+    timers --> room
+    runtime --> room
+    runtime --> views
+    runtime --> persistence
+    views --> room
+    persistence --> room
+    web -.->|implements EffectSink| runtime
+    timers -.->|implements DeadlineScheduler| runtime
+    runtime -.->|implements RecoveryStatus| persistence
+```
+
 ## Fixed constraints
 
 - **Frontend contract frozen.** These stay exactly as they are:
