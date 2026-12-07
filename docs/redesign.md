@@ -36,20 +36,24 @@ All under `com.pokergame`. Helper classes inside a module are package-private; o
 | Package | Owns | Must not contain |
 | --- | --- | --- |
 | `room` | The `Room` aggregate: config, members, host, lobby phase and optional `Game`, as immutable records. All poker rules (betting, pots, showdown, seating, ready gate, hand evaluation). Departure, forfeit, claim-win and game-end rules. Commands, outcomes, effects. The deadlines the room wants. The `Deck` record (a shuffled deck is passed in; the room never shuffles). | Spring, Jackson annotations, logging, locks, `Clock` (time is passed in), randomness, I/O, DTOs |
-| `runtime` | The methods `web` calls: `create`, `join`, `submit`, the named read methods, `checkMember`, `onSocketConnected` / `onSocketDisconnected`. The room lock (`RoomCoordinator`, `KeyedLockRegistry`, `LockLease`), the live rooms map, the case-insensitive room-name index, open WebSocket connections per membership and the last-tab rule, `roomId` and `membershipId` generation, choosing which views to send, the `DeckSource` seam (secure shuffle in prod, stacked deck in runtime tests), the `membershipId` check, lazy lobby expiry, keeping the old state on failure, calling `RoomStore.save` / `delete` and the save-retry loop, startup steps 2–3, the "recovery finished" flag and readiness events, sending effects, shutdown, logging outcomes, MDC log context. The outward interfaces `DeadlineScheduler` (implemented by `timers`) and `EffectSink` (implemented by `web`). | Poker rules, WAL details (records, checkpoints, compaction); handing a `Room` to `web` |
-| `timers` | Starting and stopping timers so that running timers match the deadlines the room wants: it implements `runtime`'s `DeadlineScheduler`. The `TaskScheduler` adapter. When a timer fires, it calls the callback `runtime` passed with `reconcile`. | Deciding what a timer does |
+| `runtime` | `RoomRuntime`, with the methods `web` calls: `create`, `findRoomId`, `join`, `submit`, the named read methods, `checkMember`, `onSocketConnected` / `onSocketDisconnected`. The timing settings records (`poker.game`, `poker.room`) and the `Clock` bean. The room lock (`RoomCoordinator`, `KeyedLockRegistry`, `LockLease`), the live rooms map, the case-insensitive room-name index, open WebSocket connections per membership and the last-tab rule, `roomId` and `membershipId` generation, choosing which views to send, the `DeckSource` seam (secure shuffle in prod, stacked deck in runtime tests), the `membershipId` check, lazy lobby expiry, keeping the old state on failure, calling `RoomStore.save` / `delete` and the save-retry loop, startup steps 2–3, the "recovery finished" flag (it implements `persistence`'s `RecoveryStatus`) and readiness events, sending effects, shutdown, logging outcomes, MDC log context. The outward interfaces `DeadlineScheduler` (implemented by `timers`) and `EffectSink` (implemented by `web`). | Poker rules, WAL details (records, checkpoints, compaction); handing a `Room` to `web` |
+| `timers` | Starting and stopping timers so that running timers match the deadlines the room wants: it implements `runtime`'s `DeadlineScheduler`. The `TaskScheduler` adapter and its Spring setup (the virtual-thread scheduler, `@EnableScheduling`). When a timer fires, it calls the callback `runtime` passed with `reconcile`. | Deciding what a timer does |
 | `views` | Public snapshot, `PrivatePlayerState` and `RoomDataResponse` projections (pure functions of `Room` and the current time), the game-end summary, and the state DTOs, including the compact card strings the frontend reads (`"AS"`, `"10D"`). | Changing state, sending messages |
-| `persistence` | The `RoomStore` interface and its encrypted WAL implementation: the whole write sequence (PREPARE/COMMIT, checkpoints, compaction thresholds, write-failure tracking), keyring, quarantine, deletion tombstones, and the health indicator. Serializes `Room` records directly as JSON. Loads every saved room at startup and quarantines the ones that fail. It is the only owner of which rooms are unsaved. A no-op `RoomStore` when `poker.persistence.enabled=false`. | Anything from `runtime`, `timers` or `web`; locks; servlet filters |
-| `web` | REST controllers, STOMP handlers, JWT and security filters, rate limits, payload caps, CORS, trusted-proxy handling, error mapping to `ProblemDetail`, the STOMP auth interceptor (authentication and destination whitelist; it asks `runtime.checkMember` on `CONNECT`, `SUBSCRIBE` and `SEND`), the subscribe-receipt interceptor, the recovery traffic gate (503 until `runtime` reports recovery finished), request DTOs, `TokenResponse` and `PlayerFeedbackResponse`, password hashing, Spring configuration, the WebSocket connect/disconnect listener (it tells `runtime`), WebSocket rate-limit bucket cleanup, and the `EffectSink` implementation that sends over STOMP. | Its own `membershipId` checks (it asks `runtime`), `Room` objects, room rules |
+| `persistence` | The `RoomStore` interface and its encrypted WAL implementation: the whole write sequence (PREPARE/COMMIT, checkpoints, compaction thresholds, write-failure tracking), keyring, quarantine, deletion tombstones, and the health indicator. Serializes `Room` records directly as JSON. Loads every saved room at startup and quarantines the ones that fail. It is the only owner of which rooms are unsaved. The `RecoveryStatus` interface the health indicator reads. A no-op `RoomStore` when `poker.persistence.enabled=false`. Its own strict JSON mapper. | Anything from `runtime`, `timers` or `web`; locks; servlet filters |
+| `web` | REST controllers, STOMP handlers, JWT and security filters, rate limits, payload caps, CORS, trusted-proxy handling, error mapping to `ProblemDetail`, the STOMP auth interceptor (authentication and destination whitelist; it asks `runtime.checkMember` on `CONNECT`, `SUBSCRIBE` and `SEND`), the subscribe-receipt interceptor, the recovery traffic gate (503 until `runtime` reports recovery finished), request DTOs, `TokenResponse` and `PlayerFeedbackResponse`, password hashing, Spring configuration, the WebSocket connect/disconnect listener (it tells `runtime`), WebSocket rate-limit bucket cleanup, `SecurityUtils`, and the `EffectSink` implementation that sends over STOMP. WebSocket classes live in `com.pokergame.web.socket`. | Its own `membershipId` checks (it asks `runtime`), `Room` objects, room rules |
+| `support` | Small helpers several modules use: `MdcKeys`, `MdcUtils`, `MdcTaskDecorator`, `LogThrottler`. | Anything from another `com.pokergame` module |
 
 **Dependency direction:** every import points one way, so each step compiles before the next one exists.
-- `web` and `timers` call `runtime`.
+- `web` and `timers` call `runtime`. `web` also imports `room`'s commands and refusal codes and `views`' DTOs.
 - `runtime` calls `room`, `views` and `persistence`.
 - `views` and `persistence` call `room` (to read and to serialize its records) and nothing else in the project.
 - `room` depends on nothing in the project.
-- Interfaces that `runtime` calls outward live in `runtime` and are implemented further out: `DeadlineScheduler` by `timers`, `EffectSink` by `web`. The exception is `RoomStore`, which lives in `persistence`, because `runtime` → `persistence` already points the right way. `runtime` tests use fakes of all three; no mocks.
+- Any module may use `support`, which depends on nothing in the project.
+- Interfaces that `runtime` calls outward live in `runtime` and are implemented further out: `DeadlineScheduler` by `timers`, `EffectSink` by `web`. The exceptions are `RoomStore` and `RecoveryStatus`, which live in `persistence`, because `runtime` → `persistence` already points the right way; `runtime` implements `RecoveryStatus`, so the health indicator needs no bean looked up by name. `runtime` tests use fakes of all three; no mocks.
 
-**Spring wiring:** there is no central wiring class. Each implementation is a `@Component` in its own module, found by component scanning, and `runtime`'s constructor asks for `DeadlineScheduler`, `EffectSink` and `RoomStore` and gets whatever implements them. `timers` never holds a reference to `runtime`: `runtime` passes a "timer fired" callback with every `reconcile` call, the same way Spring's `TaskScheduler.schedule(Runnable, …)` takes the work to run. So there is no bean cycle, and no `@Lazy` or `ObjectProvider`.
+**Spring wiring:** there is no central wiring class. Each implementation is a `@Component` in its own module, found by component scanning, and `runtime`'s constructor asks for `DeadlineScheduler`, `EffectSink` and `RoomStore` and gets whatever implements them. `timers` never holds a reference to `runtime`: `runtime` passes a "timer fired" callback with every `reconcile` call, the same way Spring's `TaskScheduler.schedule(Runnable, …)` takes the work to run. So there is no bean cycle between our modules, and no `@Lazy` or `ObjectProvider` between them.
+
+The one place `@Lazy` is allowed is where our beans meet Spring's WebSocket configuration. Spring's broker configuration needs our STOMP interceptors, and they lead to beans (the messaging template, the outbound channel) that the same configuration creates. Today's code already does this (`@Lazy RoomService` in `WebSocketAuthInterceptor`, the `@Lazy` broker scheduler in `WebSocketConfig`). Two `TaskScheduler` beans exist, ours and Spring's `messageBrokerTaskScheduler`, so each is asked for by name.
 
 ## Key shapes
 
@@ -59,8 +63,10 @@ These are illustrative sketches, not complete signatures. Names and field lists 
 
 ```java
 record Room(String roomId, RoomConfig config, List<Member> members, String host,
-            LobbyPhase phase, Optional<Game> game, List<Deadline> deadlines, long stateRevision) {
-    Room { members = List.copyOf(members); deadlines = List.copyOf(deadlines); }
+            LobbyPhase phase, Optional<Game> game,
+            Map<DeadlineKey, Deadline> deadlines, long nextTimerVersion) {
+    Room { members = List.copyOf(members); deadlines = Map.copyOf(deadlines); }
+    static Outcome create(CreateRoom command, Instant now, RoomTimings timings) { ... }   // not a command: there is no room yet
     // withX(...) methods return a new Room; nothing ever changes an existing one
 }
 ```
@@ -77,6 +83,8 @@ record Room(String roomId, RoomConfig config, List<Member> members, String host,
   record Dealt(Card card, Deck rest) {}
   ```
 - New state reuses every unchanged part, so a command creates only a few small objects.
+- **Read-only queries** such as `legalActions()`, `minRaise()`, `claimWinEligible(player)` and `lobbyExpired(now)` are public methods on the records, so `views` never repeats a betting rule. They are not record components, so they are never saved.
+- **The `roomId` is also the `gameId`** (ADR-0004).
 
 ### Rules: a command in, an outcome out
 
@@ -102,7 +110,8 @@ sealed interface Effect       // NoticeToPlayer, MembershipEnded, RoomClosed(rea
 - **Fresh deck on every command.** The runtime shuffles a new `Deck` before every command and passes it in. The room uses it only if the command starts a hand; one command never starts more than one hand. The room stays pure (same inputs, same output), and room tests pass the exact cards they want, with no fake.
 - **Timings are passed in.** `RoomTimings` holds the durations from the `poker.game` and `poker.room` settings (turn allowance, ready countdown, disconnect grace and so on). It is a plain value passed to every `handle` call, never stored in `Room` and never saved.
 - **No randomness, I/O or logging inside `room`.** `runtime` generates `roomId` and `membershipId` and puts them in `CreateRoom` and `JoinRoom`. `web` hashes the room password on create; on join, `runtime` runs a check that `web` passes in (see Join), and `room` receives only whether the password matched. Input sanitizing stays in `web`. `runtime` logs outcomes; `room` never logs.
-- **`stateRevision` belongs to `room`.** It is a `long`. `room` sets it to `1` when a hand starts and adds 1 whenever the `Game` record changes within a hand. Records compare by value, so the check is cheap and exact, and no DTOs are built to find out.
+- **`stateRevision` lives on `Game`,** since a lobby has no game state to order. It is a `long`. `room` sets it to `1` when a hand starts and adds 1 whenever the `Game` record changes within a hand. Records compare by value, so the check is cheap and exact, and no DTOs are built to find out.
+- **Validation boundary.** `web` checks the request format (lengths, characters, required fields). `Room.create` checks the game rules (blinds, buy-in, player count) and returns `Rejected`. Record constructors stay as a last defensive check.
 - **Validate before building.** `handle` checks everything first. It returns `Rejected` with a code and a plain-words reason, or builds the new state. It never throws for a normal refusal.
 - **Refusal codes say what happened, not which HTTP status to send.** `RejectionCode` is a plain enum with no HTTP or STOMP meaning, so two refusals that share a status today can still be told apart:
   - joining: `WRONG_PASSWORD`, `NAME_TAKEN`, `ROOM_FULL`, `ROOM_EXPIRED`
@@ -120,7 +129,7 @@ sealed interface Effect       // NoticeToPlayer, MembershipEnded, RoomClosed(rea
   - lobby and game inactivity
   - overdue deadlines before their timer fires (see Runtime)
   - what happens after a server restart
-- **Deadlines are data.** Each deadline in `Room.deadlines` has a kind, an `Instant`, a `timerVersion` (ADR-0006) and, for disconnect grace, the player's name. The kinds are today's `ScheduledGameTask` values (`AUTO_ADVANCE`, `READY_OPEN`, `READY_TIMEOUT`, `NEW_HAND`, `CLEANUP`, `TURN_TIMEOUT`, `GAME_END`) plus disconnect grace, game inactivity and lobby inactivity. They form one enum. A fired timer arrives as `TimerFired(kind, playerName, timerVersion)`, with `playerName` empty except for disconnect grace. It is current when all three match a deadline the room still wants; otherwise the room ignores it.
+- **Deadlines are data.** Each deadline in `Room.deadlines` has a kind, an `Instant`, a `timerVersion` (ADR-0006) and, for disconnect grace, the player's name. The kinds are today's `ScheduledGameTask` values (`AUTO_ADVANCE`, `READY_OPEN`, `READY_TIMEOUT`, `NEW_HAND`, `CLEANUP`, `TURN_TIMEOUT`, `GAME_END`) plus disconnect grace, game inactivity and lobby inactivity. They form one enum. Deadlines are kept in a map keyed by `DeadlineKey` (kind, plus the player for disconnect grace), so there is never more than one per key. Each new deadline takes its `timerVersion` from `nextTimerVersion`, which only ever goes up, so a version is never reused, even after disconnect, reconnect and disconnect again. A fired timer arrives as `TimerFired(kind, playerName, timerVersion)`, with `playerName` empty except for disconnect grace. It is current when all three match a deadline the room still wants; otherwise the room ignores it.
 - **One disconnect deadline per player.** Each player whose grace is running has their own deadline, so several players can be in grace at once, each with their own version.
 
 ### Runtime: the only way to change a room
@@ -132,24 +141,29 @@ private Outcome execute(String roomId, Caller caller, RoomCommand command) {
         if (before == null) {
             return new Rejected(ROOM_NOT_FOUND);                 // a System caller just ignores this
         }
-        Instant now = clock.instant();
+        Instant now = clock.instant();                           // one time for the whole command
+        Optional<Rejected> notMember = caller.checkMembership(before);  // ADR-0002; System and Anonymous skip
+        if (notMember.isPresent()) {
+            return notMember.get();                              // MEMBERSHIP_ENDED, checked before anything else
+        }
         if (!caller.isSystem() && before.lobbyExpired(now)) {
-            apply(roomId, before, before.closeExpiredLobby(now)); // same path as TimerFired(LOBBY_INACTIVITY)
+            apply(roomId, before, before.closeExpiredLobby(now), now);  // same path as TimerFired(LOBBY_INACTIVITY)
             return new Rejected(ROOM_EXPIRED);
         }
-        caller.checkMembership(before);                          // ADR-0002; System callers skip
         Outcome outcome = before.handle(command, now, decks.shuffled(), timings);
         if (outcome instanceof Applied applied) {
-            apply(roomId, before, applied);
+            apply(roomId, before, applied, now);
         }
         return outcome;                                          // Rejected, or a throw before live.put: `before` is still live
     }
 }
 
 // Every change goes through here: commands, create (before = null) and startup.
-private void apply(String roomId, Room before, Applied applied) {
+private void apply(String roomId, Room before, Applied applied, Instant now) {
     Room next = applied.next();                                  // stateRevision already set by room
-    Broadcasts out = views.changed(before, next, clock.instant()); // build views first: a failure here keeps `before`
+    Broadcasts out = applied.closesRoom()
+            ? Broadcasts.none()                                  // the RoomClosed effect carries the closing message
+            : broadcasts(before, next, now);                     // runtime picks which views to build; build first: a failure here keeps `before`
     if (applied.closesRoom()) {                                  // the outcome carries a RoomClosed effect
         live.remove(roomId);
         names.release(before);
@@ -167,7 +181,8 @@ private void apply(String roomId, Room before, Applied applied) {
 
 // What web calls. Each returns Result<T>: Ok(T) or Rejected. None of them hands web a Room.
 public Result<CreatedRoom> create(NewRoom input);                // runtime's own input record, not a web DTO
-public Result<Joined> join(String roomName, String playerName, Predicate<String> passwordMatches);
+public Optional<String> findRoomId(String roomName);             // name index, no room lock
+public Result<Joined> join(String roomId, String playerName, Predicate<String> passwordMatches);
 public Result<Submitted> submit(String roomId, Caller.Player caller, RoomCommand command);
 public Result<RoomDataResponse> readRoom(String roomId, Caller.Player caller);
 public Result<PublicGameStateResponse> readPublicState(String roomId, Caller.Player caller);
@@ -178,9 +193,9 @@ public Result<Void> onSocketConnected(Caller.Player caller, String sessionId);
 public void onSocketDisconnected(Caller.Player caller, String sessionId);
 ```
 
-- **`Caller`** has three variants: `Player`, carrying the name, roomId and membershipId from the JWT; `System`, for timers, connection changes and recovery; and `Anonymous`. Only `POST /api/room/create` and `POST /api/room/join` use `Anonymous`. Every other route, including `GET /api/room/{roomId}`, uses a `Player` caller with an active membership, as today.
+- **`Caller`** has three variants: `Player`, carrying the name, roomId and membershipId from the JWT; `System`, for timers, connection changes and recovery; and `Anonymous`. Only `POST /api/room/create` and `POST /api/room/join` use `Anonymous`. Every other route, including `GET /api/room/{roomId}`, uses a `Player` caller with an active membership, as today. `checkMembership` returns `Rejected(MEMBERSHIP_ENDED)` instead of throwing, and runs before anything else, so a stale token can never close an expired lobby or learn more than "membership ended".
 - **`web` never holds a `Room`.** Every method `web` calls returns one result type: `Ok` with what `web` needs (the new `membershipId` on join, the public state on claim-win, a DTO from a read), or the `Rejected`. `execute` is private. The read methods check what may be viewed under the room lock (ADR-0007): `GAME_NOT_FOUND` before a game exists or after its cleanup deadline, `GAME_STILL_RUNNING` on review while play goes on.
-- **Membership on STOMP frames.** The STOMP auth interceptor calls `checkMember(roomId, caller)` on `CONNECT`, `SUBSCRIBE` and `SEND`. It takes the room lock and checks the `membershipId` (ADR-0002) without changing anything. On a refusal the interceptor throws, so Spring sends an `ERROR` frame and closes the session, as today. Checking `SEND` only inside `execute` would instead send a feedback message and leave the session open, which breaks the contract. `execute` still checks again.
+- **Membership on STOMP frames.** The STOMP auth interceptor calls `checkMember(roomId, caller)` on `CONNECT`, `SUBSCRIBE` and `SEND`. It takes the room lock and checks the `membershipId` (ADR-0002) without changing anything. As today, a room that no longer exists passes this check (`WebSocketAuthInterceptor` line 237): a `SEND` to it then gets a `GAME_NOT_FOUND` feedback message and the session stays open. On a refusal the interceptor throws, so Spring sends an `ERROR` frame and closes the session, as today. Checking `SEND` only inside `execute` would instead send a feedback message and leave the session open, which breaks the contract. `execute` still checks again.
 - **Overdue deadlines before their timer fires.** A deadline can pass a moment before its timer runs. Today's server already checks four of them on the request itself, in two different ways:
   - **Closing: lobby inactivity.** Before any command or read for a `Player` or anonymous caller, the runtime asks `Room.lobbyExpired(now)`. If it is true, it closes the lobby on the normal `TimerFired(LOBBY_INACTIVITY)` path (deletion tombstone, `RoomClosed` effect, timers stopped) and returns `Rejected(ROOM_EXPIRED)`. `web` maps that to today's responses: `400` "Room has expired due to inactivity." on join, `404` "Room not found" on the other routes. So a read is not always read-only.
   - **Refuse only: the other three.** These refuse the request and change nothing; the timer does the work when it fires.
@@ -190,28 +205,30 @@ public void onSocketDisconnected(Caller.Player caller, String sessionId);
 
   `room` checks the first two inside `handle`, using the `now` it is given; the read methods check the third.
 - **Room names** live in the name index, a concurrent map that is never held while waiting for a room lock (ADR-0007 rule 6). Names are matched ignoring case, as today.
-  - `create` takes the new room's lock first, then reserves the name with one atomic `putIfAbsent`, builds the room, puts it in `live` and starts its timers through `apply`. A join that finds the name waits on that lock, so it always finds the room. If the name is taken, `create` returns `NAME_TAKEN`; if building fails, it releases the name.
+  - `create` takes the new room's lock first, then reserves the name with one atomic `putIfAbsent`, calls `Room.create`, and passes the result to `apply`, which puts it in `live` and starts its timers. The host's first-connection grace starts here, as it does for a joiner. A join that finds the name waits on that lock, so it always finds the room. If the name is taken, `create` returns `NAME_TAKEN`; if building fails, it releases the name.
+  - Releasing a name uses `names.remove(name, roomId)`, which removes it only if it still points at this room, so cleaning up a finished room can never take the name from a new room that reused it.
   - The name is released as soon as the game finishes, not when the finished room is removed, so a new room can take the name while players still read the review (`eaaa3b6`).
   - The name is released when the room closes.
-- **Join:** `web` calls `join(roomName, playerName, hash -> passwordEncoder.matches(rawPassword, hash))`. `runtime` looks up the name without the room lock (ADR-0007 rule 6), then takes the room lock and refuses a missing, expired or already-started room first, so no password hashing runs for those (as `RoomService` does today). Only then does it run the check, if the room has a password, and pass the result to `room` in `JoinRoom`. The hash never leaves `runtime`. The result carries the new `membershipId`, and `web` mints the JWT.
-- **Which messages go out.** After an applied change, `runtime` compares the records: it sends the room view to `/room/{roomId}` if members, host, phase or config changed, and the public view to `/game/{gameId}` and each player's private view to that player if `Game` changed. Nothing else is sent. This is the "fewer redundant broadcasts" allowed by the frozen contract.
+  - At startup, if two loaded unfinished rooms have the same name, the first keeps it and a warning is logged.
+- **Join:** `web` first calls `findRoomId(roomName)` (the name index, without the room lock, ADR-0007 rule 6), so it has the `roomId` for today's join-password rate limit, keyed by `(clientIp, roomId)`. It checks that limit, then calls `join(roomId, playerName, hash -> passwordEncoder.matches(rawPassword, hash))`, and records a failed attempt for `(clientIp, roomId)` only on `WRONG_PASSWORD`. Inside `join`, `runtime` takes the room lock and refuses a missing, expired or already-started room first, so no password hashing runs for those (as `RoomService` does today). Only then does it run the check, if the room has a password, and pass the result to `room` in `JoinRoom`. The hash never leaves `runtime`. The result carries the new `membershipId`, and `web` mints the JWT.
+- **Which messages go out.** After an applied change, `runtime` compares the records and builds only the views that changed; `views` builds one view from one state. The room view goes to `/room/{roomId}` if members, host, phase or config changed. The public view goes to `/game/{gameId}` if `Game` or the members changed (player connection status shows in the public game state). Each player's private view goes to that player if `Game` changed, routed by `playerName:roomId:membershipId`, so `Broadcasts` carries each player's `membershipId`. Nothing else is sent. This is the "fewer redundant broadcasts" allowed by the frozen contract.
 - **Messages are sent while holding the room lock.** Room data and private state carry no `stateRevision`, so their order on the wire must match the order of changes. Spring's in-memory broker channel does not block, so this costs little.
 - **What `EffectSink` does with each effect.** `NoticeToPlayer`: a private message to that player. `MembershipEnded`: clears that player's WebSocket rate-limit bucket (`runtime` forgets the connections itself). `RoomClosed`: the room message with its `closedReason`, and clears every member's bucket.
-- **Shutdown,** in this order: stop taking traffic, `DeadlineScheduler.cancelAll()`, wait for room locks in use to be released, then one last save or delete for each unsaved room.
+- **Shutdown.** `server.shutdown=graceful` is set in `application.properties`. When shutdown starts, `runtime` sets one `shuttingDown` flag, and from then on ignores new commands, socket changes and timer firings, so tabs closing during shutdown cannot start forfeits. Then `DeadlineScheduler.cancelAll()`, then one last save or delete for each unsaved room, each under that room's lock.
 - **Save failure** (ADR-0001):
   - Accepted play stays in memory and its effects are sent once.
   - The room is marked unsaved.
   - The latest state is retried every `poker.persistence.retry-interval-ms` (5 s by default) and on the next change, under the room lock.
   - Health reports `MEMORY_ONLY` while any room is unsaved.
-- **Room closed** (the `closesRoom` branch above): the room leaves `live`, its name and connections are released, its timers stop, and `RoomStore.delete` removes it. A failed delete is retried like a failed save.
+- **Room closed** (the `closesRoom` branch above, which builds no views): the room leaves `live`, its name and connections are released, its timers stop, and `RoomStore.delete` removes it. A failed delete is retried like a failed save.
 
 #### Connections (inside `runtime`)
 
 Connection counting lives in `runtime`, not in its own module, so it changes only under the room lock. A separate module would count outside the lock, so a quick close-and-reopen could deliver "disconnected" after "reconnected"; it would also form a cycle, because `runtime` must tell it when a membership ends.
 
-Connections are counted per `(roomId, playerName, membershipId)`, so tabs from an old membership never count for a new one after a rejoin. `web`'s WebSocket listener calls `onSocketConnected` and `onSocketDisconnected` with the `Player` caller from the session. Both check the membership under the same room lock as the count, so a membership that ended a moment after `CONNECT` was checked can never cause a `PlayerReconnected`. `web` keeps a `sessionId` → principal map, because a disconnect event does not always carry the user.
+Connections are tracked as a set of session IDs per `(roomId, playerName, membershipId)`, not a number, so a repeated disconnect event for the same session cannot count twice, and tabs from an old membership never count for a new one after a rejoin. `web`'s WebSocket listener calls `onSocketConnected` and `onSocketDisconnected` with the `Player` caller from the session. Both check the membership under the same room lock as the count, so a membership that ended a moment after `CONNECT` was checked can never cause a `PlayerReconnected`. `web` keeps a `sessionId` → principal map, because a disconnect event does not always carry the user, and removes the entry on disconnect. If `onSocketConnected` refuses, `web` closes that session.
 
-| Connections before | After | Runs |
+| Sessions before | After | Runs |
 | --- | --- | --- |
 | 0 | 1 | `PlayerReconnected` |
 | 1 | 2+ | nothing |
@@ -233,7 +250,7 @@ interface DeadlineScheduler {
 }
 ```
 
-`reconcile` compares the deadlines the room wants with the timers running now. Timers are keyed by kind plus player name (for disconnect grace). It starts missing timers, stops unwanted ones, and replaces any whose time or `timerVersion` changed.
+`reconcile` compares the deadlines the room wants with the timers running now. Timers are keyed by kind plus player name (for disconnect grace). It starts missing timers, stops unwanted ones, and replaces any whose time or `timerVersion` changed. It cancels with `future.cancel(false)`, never `true`, so a timer whose callback is running never interrupts itself, and when a timer finishes it removes its entry only if the entry is still that same timer. It asks Spring for its `TaskScheduler` by name.
 
 The runtime calls `reconcile` after every applied change and after startup loading. A failed command needs no call, because the old state's timers are still the running ones.
 
@@ -252,20 +269,20 @@ Views are pure functions of `Room` and the current time: `publicView(room, now)`
 - **Copied with two changes.** `EncryptedWalStore`, `EncryptionKeyring`, quarantine and compaction are copied across, except:
   - **No lock code.** The store no longer imports `RoomCoordinator` or `LockLease` or asserts the room lock. `runtime` holds the room lock around every call into the store.
   - **One `save` call.** Today `DurableMutationAspect` drives the store step by step: PREPARE, COMMIT, a checkpoint after an uncertain tail, the `compactAfterRecords` / `compactAfterBytes` check, and recording write failures. All of that moves inside `RoomStore.save(roomId, room)`, so `runtime` knows nothing about records, checkpoints or compaction.
-- **`RoomStore`** is the interface `runtime` uses: `save`, `loadAll`, `delete` and `unsavedRoomIds`. The store is the only owner of which rooms are unsaved; a successful save clears that room.
-- **Health.** `PersistenceHealthIndicator` stays in `persistence`. It reads `unsavedRoomCount`, healthy, last error and WAL count from the store, and `recoveryComplete` from a `BooleanSupplier` bean named `recoveryComplete`, which `runtime` registers. Spring matches it by name, so `persistence` imports nothing from `runtime`.
-- **Persistence off.** `poker.persistence.enabled` is `false` by default and in the `test` and `frontend-e2e` profiles. Then a no-op `RoomStore` saves nothing and loads nothing, and the WAL beans are not created, as today.
+- **`RoomStore`** is the interface `runtime` uses: `save`, `loadAll`, `delete`, `quarantine(roomId, reason)` and `unsavedRoomIds`. `runtime` calls `quarantine` for a room that loads but fails `ServerRestarted`, as today's recovery quarantines restoration errors. The store is the only owner of which rooms are unsaved; a successful save clears that room. It holds no room locks, but different rooms can call it at the same time, so its own maps are thread-safe.
+- **Health.** `PersistenceHealthIndicator` stays in `persistence`. It reads `unsavedRoomCount`, healthy, last error and WAL count from the store, and recovery from `RecoveryStatus`, a one-method interface in `persistence` that `runtime` implements. So `persistence` imports nothing from `runtime`.
+- **Persistence off.** `poker.persistence.enabled` is `false` by default and in the `test` and `frontend-e2e` profiles. Then a no-op `RoomStore` saves nothing and loads nothing, and the WAL beans, the health indicator and the traffic gate are not created, as today. The switch stays inside `PersistenceConfiguration` as `@ConditionalOnProperty`. With persistence off, recovery counts as finished straight away.
 - `Room` records go to JSON with Jackson and then into the existing encrypted frames. There are no snapshot classes and no mapper. Record constructors check the same rules on load as on creation.
 - **Save wrapper.** Each saved payload is a small `persistence`-only record, `StoredRoom(boolean deleted, Room room)` (not `WalRecord`, which `EncryptedWalStore` already uses for its frames). `runtime` never sees it.
-- **Delete** writes a tombstone (`deleted = true`, no room), then removes `<roomId>.wal`. If the removal fails, the room stays in the unsaved set and the retry tries again; if the server stops first, `loadAll` sees the tombstone, skips the room and removes the file.
-- **Jackson setup lives in `persistence`.** `room` has no Jackson annotations, so `persistence` configures the mapper: mixins where a sealed type or a value such as `Card` needs them, and today's strict `FAIL_ON_UNKNOWN_PROPERTIES` and `FAIL_ON_MISSING_CREATOR_PROPERTIES`, so a corrupt file is quarantined instead of loaded half-filled. Cards are saved in `persistence`'s own format; the frontend's `"AS"` strings come from `views`.
+- **Delete** writes a tombstone (`deleted = true`, no room), then removes `<roomId>.wal`. If the removal fails, the room stays in the unsaved set and the retry only tries to remove the file again, without writing another tombstone; if the server stops first, `loadAll` sees the tombstone, skips the room and removes the file.
+- **Jackson setup lives in `persistence`.** `room` has no Jackson annotations, so `persistence` builds its own Jackson 3 (`tools.jackson`) mapper, separate from the one `web` uses for HTTP and STOMP: mixins where a sealed type or a value such as `Card` needs them, and today's strict `FAIL_ON_UNKNOWN_PROPERTIES` and `FAIL_ON_MISSING_CREATOR_PROPERTIES`, so a corrupt file is quarantined instead of loaded half-filled. Cards are saved in `persistence`'s own format; the frontend's `"AS"` strings come from `views`. One round-trip test saves and loads a `Room` that uses every sealed subtype.
 - **Startup:** step 1 is `persistence`; steps 2–3 are `runtime`.
-  1. Readiness is `REFUSING_TRAFFIC`, as today. `RoomStore.loadAll()` loads every room. A file that fails to load is quarantined. A missing encryption key or an unreadable save directory stops startup (ADR-0001).
+  1. Readiness is `REFUSING_TRAFFIC`, as today. `RoomStore.loadAll()` loads every room. A file that fails to load, or whose room ID does not match its file name, is quarantined. A missing encryption key or an unreadable save directory stops startup (ADR-0001).
   2. Fill `live`, and the name index with every room whose game has not finished.
-  3. Run `execute(roomId, System, ServerRestarted(now))` for each room. This marks everyone disconnected with a fresh grace deadline (ADR-0001), and `apply` starts that room's timers. Then set the "recovery finished" flag and publish readiness `ACCEPTING_TRAFFIC`, as today.
+  3. Run `execute(roomId, System, ServerRestarted(now))` for every room, finished ones included, so their cleanup timers start again. This marks everyone disconnected with a fresh grace deadline (ADR-0001), and `apply` starts that room's timers. Then set the "recovery finished" flag and publish readiness `ACCEPTING_TRAFFIC`, as today.
 
   The traffic gate in `web` returns 503 until the flag is set.
-- **Save retry** is `runtime`'s. Every `poker.persistence.retry-interval-ms` it asks `RoomStore.unsavedRoomIds()` and, under each room's lock, saves that room's latest live state again, or calls `delete` if the room is no longer in `live`. It keeps no count of its own.
+- **Save retry** is `runtime`'s. It does nothing until recovery has finished. After that, every `poker.persistence.retry-interval-ms` it asks `RoomStore.unsavedRoomIds()` and, under each room's lock, saves that room's latest live state again, or calls `delete` if the room is no longer in `live`. It keeps no count of its own.
 
 ## Tests
 
@@ -340,7 +357,7 @@ All of those classes are gone after step 2, so those tests could neither compile
 - **Assertions:** cards are random and can't be chosen from outside, so the referee checks flows and invariants rather than specific hands:
   - **Chips:** the total of all chip stacks plus pots never changes.
   - **Turns:** the turn always moves to a player who can act.
-  - **Phases:** they advance in order, `PRE_FLOP` → `FLOP` → `TURN` → `RIVER` → `SHOWDOWN`. A hand won by a fold ends at the phase where the fold happened.
+  - **Phases:** they advance in order, `PRE_FLOP` → `FLOP` → `TURN` → `RIVER` → `SHOWDOWN`. A hand won by a fold goes straight to `SHOWDOWN`, with no more community cards dealt and no hole cards shown.
   - **Ordering:** `stateRevision` increases within a hand and resets to `1` when a new hand starts.
   - **Payloads:** the fields and types the frontend decodes are present.
   - **Privacy:** a player's private state carries only their own hole cards; public state carries no hole cards before showdown and never the deck.
@@ -441,7 +458,7 @@ The test names below are made-up examples.
 Each step ends with its own tests passing and a review by the owner before the next step starts. Run Maven checks as described in `AGENTS.md` (logs in `.scratch/`).
 
 - [ ] **1. Referee and checklist, on the old code**
-  - First, in its own commit: subscribe receipts. Spring's simple broker never answers a `SUBSCRIBE` with a `RECEIPT`, so add `SubscribeReceiptInterceptor` (in `com.pokergame.config`), an `ExecutorChannelInterceptor` on the client inbound channel, registered in `WebSocketConfig`. It sends the `RECEIPT` once, only when that handler finished without an exception (`ex == null`), after the handler that actually records the subscription: the simple broker for `/game/…` and `/room/…`, the user-destination handler for `/user/queue/private`. (That second case works because the broker channel has no thread pool, so the broker records the subscription before the user-destination handler returns.) Clients that send no `receipt` header see no change. Cover it with `SubscribeReceiptE2E` in `src/test/java/com/pokergame/e2e/`, so it survives step 2: it subscribes to each of the three kinds of destination, plus one refused `SUBSCRIBE` (another room's destination) that must get an `ERROR` and no `RECEIPT`.
+  - First, in its own commit: subscribe receipts. Spring's simple broker never answers a `SUBSCRIBE` with a `RECEIPT`, so add `SubscribeReceiptInterceptor` (in `com.pokergame.config`), an `ExecutorChannelInterceptor` on the client inbound channel, registered in `WebSocketConfig`. It sends the `RECEIPT` once, after the handler that actually records the subscription (the simple broker for `/game/…` and `/room/…`, the user-destination handler for `/user/queue/private`), and only if that handler finished without an exception (`ex == null`). (That second case works because the broker channel has no thread pool, so the broker records the subscription before the user-destination handler returns.) Clients that send no `receipt` header see no change. Cover it with `SubscribeReceiptE2E` in `src/test/java/com/pokergame/e2e/`, so it survives step 2: it subscribes to each of the three kinds of destination, plus one refused `SUBSCRIBE` (another room's destination) that must get an `ERROR` and no `RECEIPT`.
   - Add the "redesign branch" pointer to `AGENTS.md`. In `CODING_STANDARDS.md`'s Tests section, replace the lines that conflict with the rules above ("unit tests map 1:1 to production classes" and "internal beans are allowed in E2E for setup, cleanup and waiting") with the tiers, the banned list and the referee rules.
   - Add `src/test/resources/application-e2e.properties` with the short timings.
   - Rewrite the E2E support and the existing `GameplayLifecycleE2E`, `RoomLobbyE2E` and `PlayerReconnectE2E` to the referee rules. Add tests until the minimum coverage is met.
@@ -464,48 +481,46 @@ Each step ends with its own tests passing and a review by the owner before the n
   - Unit tests, including privacy guards (no deck, no other player's hole cards).
   - Done when `.\mvnw.cmd test` passes and every views-and-privacy checklist line is ticked.
 - [ ] **5. `persistence`**
-  - Copy the WAL store (without lock code or `@VisibleForTesting`, which step 2 deleted), keyring, quarantine and health indicator (reading the `recoveryComplete` bean).
+  - Copy the WAL store (without lock code or `@VisibleForTesting`, which step 2 deleted), keyring, quarantine and health indicator (reading `RecoveryStatus`).
+  - Copy `PersistenceConfiguration` without `@EnableAspectJAutoProxy`, which no longer compiles once `spring-boot-starter-aspectj` is gone. It keeps the `poker.persistence.enabled` switch.
   - The no-op `RoomStore` for `poker.persistence.enabled=false`.
   - `RoomStore` and its WAL implementation, with the old aspect's write sequence and compaction thresholds inside `save`.
   - `PersistenceConfiguration` keeps registering `PersistenceProperties` (`poker.persistence`).
-  - JSON serialization of `Room` through `StoredRoom`. `delete` with its tombstone. `loadAll` with quarantine, skipping and removing tombstoned rooms.
-  - ITs on a temp directory, covering disk faults, write-failure tracking, quarantine, compaction, tombstones and `MEMORY_ONLY` health. Their existing tests may be copied where they meet the test rules; a copied `EncryptedWalStoreTest` must be retagged `@Tag("integration")` and lose its `withRoomLock(...)` wrappers, or the command below passes with zero tests.
-  - Done when `.\mvnw.cmd verify "-Dgroups=integration"` passes (the referee is still failing, so not a full `verify`) and every persistence checklist line except restart is ticked.
+  - JSON serialization of `Room` through `StoredRoom`, with `persistence`'s own mapper and the round-trip test. `delete` with its tombstone. `quarantine`. `loadAll` with quarantine and the room-ID check, skipping and removing tombstoned rooms.
+  - ITs on a temp directory, covering disk faults, write-failure tracking, quarantine, compaction, tombstones and `MEMORY_ONLY` health. Their existing tests may be copied where they meet the test rules; a copied `EncryptedWalStoreTest` must be renamed `EncryptedWalStoreIT` and tagged `@Tag("integration")` (Surefire runs only `*Test`, Failsafe only `*IT` and `*E2E`, so a retag alone runs it nowhere), and lose its `RoomCoordinator` / `LockLease` code and the test that checks writes without the lock fail.
+  - Done when `.\mvnw.cmd test` and `.\mvnw.cmd verify "-Dgroups=integration"` pass (the referee is still failing, so not a full `verify`) and every persistence checklist line except restart is ticked.
 - [ ] **6. `runtime`**
   - Copy `RoomCoordinator`, `KeyedLockRegistry` and `LockLease` across as they are (dropping `@VisibleForTesting`), with their own tests.
-  - `create`, `join` (with the password check passed in), `submit`, the read methods with their viewing checks, `checkMember`, `Caller`, the `Result` type, `execute` and `apply` (including the `RoomClosed` branch), lazy lobby expiry, the name index, ID generation, `DeckSource`, choosing which views to send, effect sending, shutdown, logging, MDC.
-  - Connection counting per membership: `onSocketConnected`, `onSocketDisconnected`, the last-tab rule.
-  - The `DeadlineScheduler` and `EffectSink` interfaces. Startup steps 2–3, the `recoveryComplete` bean and the readiness events. The save-retry loop driven by `unsavedRoomIds` and `poker.persistence.retry-interval-ms`, including retried deletes.
+  - `RoomRuntime`: `create` (through `Room.create`), `findRoomId`, `join` (with the password check passed in), `submit`, the read methods with their viewing checks, `checkMember`, `Caller`, the `Result` type, `execute` and `apply` (including the `RoomClosed` branch), lazy lobby expiry, the name index with conditional release, ID generation, `DeckSource`, choosing which views to send, effect sending, the `shuttingDown` flag and shutdown, logging, MDC.
+  - The timing settings records, keeping the `poker.game` and `poker.room` keys, registered in `runtime`'s own Spring configuration class, which also provides the `Clock`. `runtime` turns them into the `RoomTimings` value it passes to `room`; `room` never sees Spring.
+  - Connections per membership as session-ID sets: `onSocketConnected`, `onSocketDisconnected`, the last-tab rule.
+  - The `DeadlineScheduler` and `EffectSink` interfaces. Startup steps 2–3, `RecoveryStatus` and the readiness events. The save-retry loop driven by `unsavedRoomIds` and `poker.persistence.retry-interval-ms`, including retried deletes.
   - Unit tests with fakes of `RoomStore`, `DeadlineScheduler`, `EffectSink` and `DeckSource`, including a failing `RoomStore` for save retry. This step compiles before `timers` exists.
   - Write `docs/adr/0008-explicit-room-runtime-with-immutable-room-state.md` (see ADRs below).
   - Done when `.\mvnw.cmd test` passes, ADR-0008 is written, and every lock, save, effects and connection checklist line is ticked.
 - [ ] **7. `timers`**
-  - Implement `DeadlineScheduler` (`reconcile` with the per-call callback, `cancelAll`) and the `TaskScheduler` adapter. Handle `TaskRejectedException` during shutdown.
+  - Implement `DeadlineScheduler` (`reconcile` with the per-call callback, `cancelAll`) and the `TaskScheduler` adapter, with `cancel(false)` and identity-checked removal. Handle `TaskRejectedException` during shutdown.
+  - Recreate the scheduler setup from `dev`'s `AsyncConfiguration`: the virtual-thread `SimpleAsyncTaskScheduler` with `MdcTaskDecorator` and a 15 s shutdown timeout, and `@EnableScheduling`.
   - Unit tests with a fake scheduler and clock.
   - Done when `.\mvnw.cmd test` passes and every timers checklist line is ticked.
 - [ ] **8. `web`**
   - Copy security, filters, rate limits, payload caps, CORS and error mapping across. Controllers and STOMP handlers become translation only.
   - The WebSocket connect/disconnect listener: it calls `runtime.onSocketConnected` / `onSocketDisconnected` with the session's `Player` caller and keeps the `sessionId` → principal map. Rate-limit buckets are cleared through `EffectSink` on `MembershipEnded` and `RoomClosed`, never on the last tab closing; keep the periodic idle-bucket eviction.
-  - Password hashing on create, and the password check passed to `runtime.join`.
-  - Move `logging.level.com.pokergame.config=${LOG_LEVEL_WEBSOCKET:INFO}` to the new WebSocket package, keeping `LOG_LEVEL_WEBSOCKET`.
+  - Password hashing on create. On join: `runtime.findRoomId`, the `(clientIp, roomId)` rate-limit check, `runtime.join` with the password check, and a failed attempt recorded only on `WRONG_PASSWORD`.
+  - Change `logging.level.com.pokergame.config=${LOG_LEVEL_WEBSOCKET:INFO}` to `logging.level.com.pokergame.web.socket`, keeping `LOG_LEVEL_WEBSOCKET`. Add `server.shutdown=graceful`.
   - One `switch` over `RejectionCode` turns each refusal into today's response: HTTP status and `ProblemDetail` for REST, feedback `code` and `action` for STOMP. `POST /api/room/join` charges the join-password counter only for `WRONG_PASSWORD`. It must match step 1's refusal mapping table line for line.
   - The STOMP auth interceptor keeps authentication and the destination whitelist, and calls `runtime.checkMember` on `CONNECT`, `SUBSCRIBE` and `SEND`.
   - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it. It is not on `dev` and step 2 deletes it, so read it from this branch's history: `git show <step-1 receipt commit>:src/main/java/com/pokergame/config/SubscribeReceiptInterceptor.java`.
   - Move `RecoveryTrafficGate` here, reading `runtime`'s "recovery finished" flag.
-  - Implement `EffectSink` (STOMP sending).
-  - Recreate the Spring infrastructure step 2 deleted (read it from `dev`):
-    - the virtual-thread `SimpleAsyncTaskScheduler` with `MdcTaskDecorator` and a 15 s shutdown timeout (`AsyncConfiguration`), and `@EnableScheduling`;
-    - the `Clock` bean (`GameClockConfig`);
-    - `PasswordEncoder`;
-    - the `poker.persistence.enabled` condition.
-  - Spring wiring by component scanning (see Modules): no central wiring class. Copy `WebSocketConfig` and `SecurityConfig` details as they are: broker heartbeats `[10000, 10000]` with the `messageBrokerTaskScheduler`, the `@AuthenticationPrincipal PlayerPrincipal` argument resolver, filter order, and `/actuator/health` open to everyone.
-  - Recreate the timing settings records, keeping the `poker.game` and `poker.room` keys, and register them in `web`'s own Spring configuration class. Their values reach `runtime` and `room` as plain values; `room` never sees Spring.
+  - Implement `EffectSink` (STOMP sending, private messages routed by `playerName:roomId:membershipId`, rate-limit bucket cleanup).
+  - Recreate `PasswordEncoder` from `dev`. (The scheduler setup is step 7, the `Clock` and timing settings step 6, the persistence switch step 5.)
+  - Spring wiring by component scanning (see Modules): no central wiring class, and `@Lazy` only where our beans meet Spring's WebSocket configuration. Copy `WebSocketConfig` and `SecurityConfig` details as they are: broker heartbeats `[10000, 10000]` with the `messageBrokerTaskScheduler`, the `@AuthenticationPrincipal PlayerPrincipal` argument resolver, filter order, and `/actuator/health` open to everyone.
   - `web` `*IT`s for security and filters.
   - Done when the full `.\mvnw.cmd verify` passes, including the referee, and every tokens, security, rate-limit and payload-cap checklist line is ticked.
 - [ ] **9. Finish**
   - Full `.\mvnw.cmd verify` passes, and every checklist line is ticked or marked redundant.
   - Update `docs/ai/PROJECT.md`, `GLOSSARY.md` (Room runtime, Command, Outcome, Effect, Deadline, Timers, Views), `AGENTS.md`, `CODING_STANDARDS.md` and `README.md`.
-  - In ADRs 0001–0004, 0006 and 0007, update class names that no longer exist; their decisions stand. Leave ADR-0005 as it is: it is already superseded by ADR-0007.
+  - In ADRs 0002, 0003, 0004, 0006 and 0007, update class names that no longer exist; their decisions stand. ADR-0001 was already marked in step 6, with ADR-0008. Leave ADR-0005 as it is: it is already superseded by ADR-0007.
   - Update `docs/ai/LOGGING.md`, `docs/persistence-operations.md` and `docs/agents/domain.md` (its ADR list) where they name deleted classes or miss ADR-0008. `LOGGING.md` also has drift from before the redesign to fix: Spring Boot `4.0.6` (now `4.0.9`), a "6-character room identifier" (now a UUID), and `ThreadPoolTaskScheduler` (now `SimpleAsyncTaskScheduler`).
   - Run `../frontend-poker`'s end-to-end tests against the server started with `.\mvnw.cmd spring-boot:test-run "-Dspring-boot.run.profiles=test,frontend-e2e"`. The `frontend-e2e` profile only works together with `test`.
   - Remove the temporary "redesign branch" pointer from `AGENTS.md`.
@@ -514,7 +529,7 @@ Each step ends with its own tests passing and a review by the owner before the n
 ## ADRs
 
 **New ADR (step 6): `docs/adr/0008-explicit-room-runtime-with-immutable-room-state.md`.**
-- It replaces these parts of ADR-0001, which must be marked as replaced there:
+- It replaces these parts of ADR-0001, which are marked as replaced there in the same step:
   - the Spring AOP / `@DurableMutation` boundary and the aspect-driven PREPARE/COMMIT sequence (now inside `RoomStore.save`);
   - `RoomSnapshot` and `RoomSnapshotMapper`;
   - rolling back a failed change by restoring the pre-change snapshot (now: the runtime keeps the old, immutable `Room`);
