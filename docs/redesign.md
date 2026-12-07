@@ -37,12 +37,12 @@ All under `com.pokergame`. Helper classes inside a module are package-private; o
 | Package | Owns | Must not contain |
 | --- | --- | --- |
 | `room` | The `Room` aggregate: config, members, host, lobby phase and optional `Game`, as immutable records. All poker rules (betting, pots, showdown, seating, ready gate, hand evaluation). Departure, forfeit, claim-win and game-end rules. Commands, outcomes, effects. The deadlines the room wants. The `Deck` record (a shuffled deck is passed in; the room never shuffles). | Spring, locks, `Clock` (time is passed in), randomness, I/O, DTOs |
-| `runtime` | `create`, `execute` and `read`. The room lock (`RoomCoordinator`, `KeyedLockRegistry`, `LockLease`), the live rooms map, the room-name index, the `DeckSource` seam (secure shuffle in prod, stacked deck in runtime tests), the `membershipId` check, keeping the old state on failure, WAL save and save retry, sending effects, MDC log context. | Poker rules |
+| `runtime` | `create`, `execute`, `read` and `checkMember`. The room lock (`RoomCoordinator`, `KeyedLockRegistry`, `LockLease`), the live rooms map, the room-name index, the `DeckSource` seam (secure shuffle in prod, stacked deck in runtime tests), the `membershipId` check, lazy lobby expiry, keeping the old state on failure, WAL save and save retry, sending effects, MDC log context. | Poker rules |
 | `timers` | Starting and stopping timers so that running timers match the deadlines the room wants. The `TaskScheduler` adapter. A fired timer becomes a `TimerFired` command. | Deciding what a timer does |
 | `connections` | Open WebSocket connections per player and the last-tab rule. It sends `PlayerDisconnected` / `PlayerReconnected` and forgets connections when a membership ends. | Room state, timers, locks |
 | `views` | Public snapshot, `PrivatePlayerState` and `RoomDataResponse` projections, the game-end summary, and the response DTOs. | Changing state, sending messages |
 | `persistence` | The encrypted WAL, keyring, quarantine, health indicator and recovery traffic gate. Serializes `Room` records directly as JSON. Loads saved rooms at startup. | Anything from `runtime`, `timers`, `connections` or `web` |
-| `web` | REST controllers, STOMP handlers, JWT and security filters, rate limits, payload caps, CORS, trusted-proxy handling, error mapping to `ProblemDetail`, the STOMP auth interceptor (authentication and destination whitelist only), request DTOs, Spring configuration, and the outbound adapters for STOMP sending. | `membershipId` checks, room state |
+| `web` | REST controllers, STOMP handlers, JWT and security filters, rate limits, payload caps, CORS, trusted-proxy handling, error mapping to `ProblemDetail`, the STOMP auth interceptor (authentication and destination whitelist; it asks `runtime.checkMember` on `CONNECT` and `SUBSCRIBE`), request DTOs, Spring configuration, and the outbound adapters for STOMP sending. | Its own `membershipId` checks (it asks `runtime`), room state, room rules |
 
 **Dependency direction:**
 - `web` and `connections` call `runtime`.
@@ -114,6 +114,10 @@ sealed interface Effect       // NoticeToPlayer, MembershipEnded, RoomClosed(rea
 public Outcome execute(String roomId, Caller caller, RoomCommand command) {
     try (LockLease lease = coordinator.acquire(roomId)) {        // ADR-0007, taken once
         Room before = live.get(roomId);
+        if (!caller.isSystem() && before.lobbyExpired(clock.instant())) {
+            closeExpiredLobby(roomId, before);                   // same path as TimerFired(LOBBY_INACTIVITY)
+            return new Rejected(ROOM_EXPIRED);
+        }
         caller.checkMembership(before);                          // ADR-0002; System callers skip
         Outcome outcome = before.handle(command, clock.instant(), decks.shuffled());
         if (outcome instanceof Applied applied) {
@@ -127,10 +131,13 @@ public Outcome execute(String roomId, Caller caller, RoomCommand command) {
     }
 }
 public CreatedRoom create(CreateRoom command);                   // new id, lock it, build, save
-public <T> T read(String roomId, Caller caller, Function<Room, T> view);   // GET endpoints, no change
+public <T> T read(String roomId, Caller caller, Function<Room, T> view);   // GET endpoints; may close an expired lobby
+public void checkMember(String roomId, Caller caller);           // STOMP CONNECT and SUBSCRIBE; changes nothing
 ```
 
-- **`Caller`** is either `Player`, carrying the name, roomId and membershipId from the JWT, or `System` (timers, connections, recovery). Joining and the public room snapshot use an anonymous caller.
+- **`Caller`** is either `Player`, carrying the name, roomId and membershipId from the JWT, or `System` (timers, connections, recovery). Only `POST /api/room/create` and `POST /api/room/join` use an anonymous caller. Every other route, including `GET /api/room/{roomId}`, uses a `Player` caller with an active membership, as today.
+- **Membership on STOMP `CONNECT` and `SUBSCRIBE`.** These frames stop at Spring's broker and never reach `execute`, so the STOMP auth interceptor calls `checkMember(roomId, caller)`. It takes the room lock and checks the `membershipId` (ADR-0002) without changing anything. On `CONNECT` it runs before `connections` counts the connection, so a stale token can never cause a `PlayerReconnected`, which runs as `System` and skips the check. `SEND` goes through `execute` and is checked there.
+- **Lazy lobby expiry.** A lobby can pass its inactivity deadline before its timer fires. Before any `execute` or `read` for a `Player` or anonymous caller, the runtime asks `Room.lobbyExpired(now)`. If it is true, it closes the lobby on the normal `TimerFired(LOBBY_INACTIVITY)` path (save, `RoomClosed` effect, stop timers) and returns `Rejected(ROOM_EXPIRED)`. `web` maps that to today's responses: `400` "Room has expired due to inactivity." on join, `404` "Room not found" on the other routes. This applies to the lobby deadline only; applying other overdue deadlines early (a turn timeout, for example) would refuse late actions that are accepted today. It also means `read` is not always read-only.
 - **Join** looks up the room name in the name index without taking the room lock (ADR-0007 rule 6). It then calls `execute(roomId, anonymous, JoinRoom)`. The outcome carries the new `membershipId`, and `web` mints the JWT.
 - **`stateRevision`** goes up only when the public view actually changes. It resets to `1` at the start of each hand.
 - **Save failure** (ADR-0001):
@@ -272,13 +279,15 @@ The minimum before step 2 may start:
 - disconnect grace: reconnect in time, and expiry
 - claim-win, game end and the review endpoint
 - lobby inactivity and game inactivity
-- stale tokens and other-room tokens rejected over REST and STOMP
+- stale tokens and other-room tokens rejected over REST and STOMP, including STOMP `CONNECT` and `SUBSCRIBE` with a token whose membership has ended
+- `GET /api/room/{roomId}` refused without a token bound to that room
 - rate limits and payload caps
 - a restart in the middle of a hand
 
 **Not in the referee:**
 - **Storage outage behaviour** (`MEMORY_ONLY` health, save retry). It needs fault injection inside the server, so it becomes an `*IT` against the WAL adapter in step 5.
 - **Card-specific rules.** These are `room` unit tests.
+- **Lazy lobby expiry** (`400` on join, `404` on other routes). The referee cannot reliably hit the moment between the deadline passing and the timer firing; once the timer fires the room is gone. It is covered by `docs/behaviours.md` and by `room` and `runtime` unit tests with a fixed clock.
 
 ### Behaviour checklist (`docs/behaviours.md`)
 
@@ -372,7 +381,7 @@ Each step ends with its own tests passing and a review by the owner before the n
   - JSON serialization of `Room`. Startup loading.
   - ITs on a temp directory, covering storage faults and `MEMORY_ONLY`.
 - [ ] **6. `runtime`**
-  - `create`, `execute`, `read`, `Caller`, name index, `DeckSource`, save retry, effect sending, MDC.
+  - `create`, `execute`, `read`, `checkMember`, `Caller`, lazy lobby expiry, name index, `DeckSource`, save retry, effect sending, MDC.
   - Unit tests with fake adapters.
   - Write the new ADR (below).
 - [ ] **7. `timers`**
