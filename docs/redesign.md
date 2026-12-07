@@ -355,6 +355,7 @@ Each step ends with its own tests passing and a review by the owner before the n
   - Done when `.\mvnw.cmd verify "-Dgroups=e2e"` passes against the production code, unchanged except for the subscribe-receipt interceptor.
 - [ ] **2. Clear the old code**
   - Delete everything under `src/main/java/com/pokergame` except `PokerApplication.java`.
+  - Strip `PokerApplication` to a bare `@SpringBootApplication` (keeping the `UserDetailsServiceAutoConfiguration` exclude): remove `@EnableConfigurationProperties(…)` and its imports, which name the deleted timing settings records. From here on it never lists another module's classes. Each module that has settings registers them in its own Spring configuration class with `@EnableConfigurationProperties`, as `PersistenceConfiguration` does today.
   - Delete every test except the referee suite and its support.
   - Done when `.\mvnw.cmd test` compiles and passes. The referee is expected to fail until step 9.
 - [ ] **3. `room`**
@@ -367,6 +368,7 @@ Each step ends with its own tests passing and a review by the owner before the n
   - Unit tests, including privacy guards (no deck, no other player's hole cards).
 - [ ] **5. `persistence`**
   - Copy the WAL store, keyring, quarantine, health indicator and traffic gate.
+  - `PersistenceConfiguration` keeps registering `PersistenceProperties` (`poker.persistence`).
   - JSON serialization of `Room`. Startup loading.
   - ITs on a temp directory, covering storage faults and `MEMORY_ONLY`.
 - [ ] **6. `runtime`**
@@ -383,6 +385,7 @@ Each step ends with its own tests passing and a review by the owner before the n
   - The STOMP auth interceptor keeps authentication and the destination whitelist.
   - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it. It is not on `dev` and step 2 deletes it, so read it from this branch's history: `git show <step-1 receipt commit>:src/main/java/com/pokergame/config/<file>`.
   - Wire Spring configuration.
+  - Recreate the timing settings records, keeping the `poker.game` and `poker.room` keys, and register them in `web`'s own Spring configuration class. Their values reach `runtime` and `room` as plain values; `room` never sees Spring.
   - Done when the referee passes.
 - [ ] **10. Finish**
   - Full `.\mvnw.cmd verify` passes, and every checklist line is ticked or marked redundant.
