@@ -37,18 +37,19 @@ All under `com.pokergame`. Helper classes inside a module are package-private; o
 | Package | Owns | Must not contain |
 | --- | --- | --- |
 | `room` | The `Room` aggregate: config, members, host, lobby phase and optional `Game`, as immutable records. All poker rules (betting, pots, showdown, seating, ready gate, hand evaluation). Departure, forfeit, claim-win and game-end rules. Commands, outcomes, effects. The deadlines the room wants. The `Deck` record (a shuffled deck is passed in; the room never shuffles). | Spring, locks, `Clock` (time is passed in), randomness, I/O, DTOs |
-| `runtime` | `create`, `execute`, `read` and `checkMember`. The room lock (`RoomCoordinator`, `KeyedLockRegistry`, `LockLease`), the live rooms map, the room-name index, the `DeckSource` seam (secure shuffle in prod, stacked deck in runtime tests), the `membershipId` check, lazy lobby expiry, keeping the old state on failure, WAL save and save retry, sending effects, MDC log context. | Poker rules |
-| `timers` | Starting and stopping timers so that running timers match the deadlines the room wants. The `TaskScheduler` adapter. A fired timer becomes a `TimerFired` command. | Deciding what a timer does |
+| `runtime` | `create`, `execute`, `read` and `checkMember`. The room lock (`RoomCoordinator`, `KeyedLockRegistry`, `LockLease`), the live rooms map, the room-name index, the `DeckSource` seam (secure shuffle in prod, stacked deck in runtime tests), the `membershipId` check, lazy lobby expiry, keeping the old state on failure, calling `RoomStore.save` and the 5-second save-retry loop, startup steps 2–4 and the "recovery finished" flag, sending effects, MDC log context. The outward interfaces `DeadlineScheduler` (implemented by `timers`) and `EffectSink` (implemented by `web`). | Poker rules, WAL details (records, checkpoints, compaction) |
+| `timers` | Starting and stopping timers so that running timers match the deadlines the room wants: it implements `runtime`'s `DeadlineScheduler`. The `TaskScheduler` adapter. A fired timer becomes a `TimerFired` command. | Deciding what a timer does |
 | `connections` | Open WebSocket connections per player and the last-tab rule. It sends `PlayerDisconnected` / `PlayerReconnected` and forgets connections when a membership ends. | Room state, timers, locks |
 | `views` | Public snapshot, `PrivatePlayerState` and `RoomDataResponse` projections, the game-end summary, and the response DTOs. | Changing state, sending messages |
-| `persistence` | The encrypted WAL, keyring, quarantine, health indicator and recovery traffic gate. Serializes `Room` records directly as JSON. Loads saved rooms at startup. | Anything from `runtime`, `timers`, `connections` or `web` |
-| `web` | REST controllers, STOMP handlers, JWT and security filters, rate limits, payload caps, CORS, trusted-proxy handling, error mapping to `ProblemDetail`, the STOMP auth interceptor (authentication and destination whitelist; it asks `runtime.checkMember` on `CONNECT` and `SUBSCRIBE`), request DTOs, Spring configuration, and the outbound adapters for STOMP sending. | Its own `membershipId` checks (it asks `runtime`), room state, room rules |
+| `persistence` | The `RoomStore` interface and its encrypted WAL implementation: the whole write sequence (PREPARE/COMMIT, checkpoints, compaction thresholds, write-failure tracking), keyring, quarantine, deletion tombstones, and the health indicator. Serializes `Room` records directly as JSON. Loads every saved room at startup and quarantines the ones that fail. It is the only owner of which rooms are unsaved. | Anything from `runtime`, `timers`, `connections` or `web`; locks; servlet filters |
+| `web` | REST controllers, STOMP handlers, JWT and security filters, rate limits, payload caps, CORS, trusted-proxy handling, error mapping to `ProblemDetail`, the STOMP auth interceptor (authentication and destination whitelist; it asks `runtime.checkMember` on `CONNECT` and `SUBSCRIBE`), the recovery traffic gate (503 until `runtime` reports recovery finished), request DTOs, Spring configuration and wiring, and the `EffectSink` implementation that sends over STOMP. | Its own `membershipId` checks (it asks `runtime`), room state, room rules |
 
-**Dependency direction:**
-- `web` and `connections` call `runtime`.
-- `runtime` calls `room`, `timers`, `views` and `persistence`.
-- `timers` reaches `runtime` only by sending commands.
+**Dependency direction:** every import points one way, so each step compiles before the next one exists.
+- `web`, `connections` and `timers` call `runtime`.
+- `runtime` calls `room`, `views` and `persistence`.
+- `persistence` calls `room` (to serialize it) and nothing else in the project.
 - `room` depends on nothing in the project.
+- Interfaces that `runtime` calls outward live in `runtime` and are implemented further out: `DeadlineScheduler` by `timers`, `EffectSink` by `web`. The exception is `RoomStore`, which lives in `persistence`, because `runtime` → `persistence` already points the right way. `runtime` tests use fakes of all three; no mocks.
 
 ## Key shapes
 
@@ -133,7 +134,7 @@ public Outcome execute(String roomId, Caller caller, RoomCommand command) {
             live.put(roomId, next);                              // keep the new state
             store.save(roomId, next);                            // failure: stay in memory, retry (ADR-0001)
             effects.send(views.of(next), applied.effects());
-            timers.reconcile(roomId, next.deadlines());
+            scheduler.reconcile(roomId, next.deadlines());       // DeadlineScheduler, implemented by timers
         }
         return outcome;                                          // throw or Rejected: `before` is still live
     }
@@ -157,7 +158,7 @@ public void checkMember(String roomId, Caller caller);           // STOMP CONNEC
 
 ### Timers
 
-`reconcile(roomId, wanted)` compares the deadlines the room wants with the timers running now. It starts missing timers, stops unwanted ones, and replaces any whose time or `timerVersion` changed.
+`timers` implements `runtime`'s `DeadlineScheduler` interface, whose only method is `reconcile(roomId, wanted)`. It compares the deadlines the room wants with the timers running now. It starts missing timers, stops unwanted ones, and replaces any whose time or `timerVersion` changed.
 
 The runtime calls `reconcile` after every committed change and after startup loading. A failed command needs no call, because the old state's timers are still the running ones.
 
@@ -186,15 +187,20 @@ Views are pure functions of `Room`: `publicView(room)`, `privateView(room, playe
 
 ### Persistence and startup
 
-- `EncryptedWalStore`, `EncryptionKeyring`, quarantine, compaction, the health indicator and the traffic gate are copied across unchanged.
+- **Copied with two changes.** `EncryptedWalStore`, `EncryptionKeyring`, quarantine and compaction are copied across, except:
+  - **No lock code.** The store no longer imports `RoomCoordinator` or `LockLease` or asserts the room lock. `runtime` holds the room lock around every call into the store.
+  - **One `save` call.** Today `DurableMutationAspect` drives the store step by step: PREPARE, COMMIT, a checkpoint after an uncertain tail, the `compactAfterRecords` / `compactAfterBytes` check, and recording write failures. All of that moves inside `RoomStore.save(roomId, room)`, so `runtime` knows nothing about records, checkpoints or compaction.
+- **`RoomStore`** is the interface `runtime` uses: `save`, `loadAll`, `delete` and `unsavedRoomIds`. The store is the only owner of which rooms are unsaved; a successful save clears that room.
+- **Health.** `PersistenceHealthIndicator` stays in `persistence`. It reads `unsavedRoomCount`, healthy, last error and WAL count from the store, and `recoveryComplete` from a `BooleanSupplier` that step 9 connects to `runtime`. So `persistence` imports nothing from `runtime`.
 - `Room` records go to JSON with Jackson and then into the existing encrypted frames. There are no snapshot classes and no mapper. Record constructors check the same rules on load as on creation.
-- **Startup:**
-  1. Load every room. A file that fails to load is quarantined.
+- **Startup:** step 1 is `persistence`; steps 2–4 are `runtime`.
+  1. `RoomStore.loadAll()` loads every room. A file that fails to load is quarantined.
   2. Fill `live` and the name index.
   3. Run `execute(roomId, System, ServerRestarted(now))` for each room. This marks everyone disconnected with a fresh grace deadline (ADR-0001).
-  4. Run `reconcile`.
+  4. Run `reconcile` through `DeadlineScheduler`, then set the "recovery finished" flag.
 
-  The traffic gate returns 503 until this finishes.
+  The traffic gate in `web` returns 503 until the flag is set.
+- **Save retry** is `runtime`'s. Every 5 s it asks `RoomStore.unsavedRoomIds()` and, under each room's lock, saves that room's latest live state again. It keeps no count of its own.
 
 ## Tests
 
@@ -296,7 +302,7 @@ The minimum before step 2 may start:
 - a restart in the middle of a hand
 
 **Not in the referee:**
-- **Storage outage behaviour** (`MEMORY_ONLY` health, save retry). It needs fault injection inside the server, so it becomes an `*IT` against the WAL adapter in step 5.
+- **Storage outage behaviour** (`MEMORY_ONLY` health, save retry). It needs fault injection inside the server. Disk faults, failure tracking and `MEMORY_ONLY` health become `*IT`s against the WAL store in step 5; the retry loop becomes `runtime` unit tests with a failing fake `RoomStore` in step 6.
 - **Card-specific rules.** These are `room` unit tests.
 - **Lazy lobby expiry** (`400` on join, `404` on other routes). The referee cannot reliably hit the moment between the deadline passing and the timer firing; once the timer fires the room is gone. It is covered by `docs/behaviours.md` and by `room` and `runtime` unit tests with a fixed clock.
 
@@ -388,16 +394,18 @@ Each step ends with its own tests passing and a review by the owner before the n
   - Response DTOs copied with the same JSON shape. Pure projections.
   - Unit tests, including privacy guards (no deck, no other player's hole cards).
 - [ ] **5. `persistence`**
-  - Copy the WAL store, keyring, quarantine, health indicator and traffic gate.
+  - Copy the WAL store (without lock code), keyring, quarantine and health indicator (with its `BooleanSupplier`).
+  - `RoomStore` and its WAL implementation, with the old aspect's write sequence and compaction thresholds inside `save`.
   - `PersistenceConfiguration` keeps registering `PersistenceProperties` (`poker.persistence`).
-  - JSON serialization of `Room`. Startup loading.
-  - ITs on a temp directory, covering storage faults and `MEMORY_ONLY`.
+  - JSON serialization of `Room`. `loadAll` with quarantine.
+  - ITs on a temp directory, covering disk faults, write-failure tracking, quarantine, compaction, tombstones and `MEMORY_ONLY` health.
 - [ ] **6. `runtime`**
-  - `create`, `execute`, `read`, `checkMember`, `Caller`, lazy lobby expiry, name index, `DeckSource`, save retry, effect sending, MDC.
-  - Unit tests with fake adapters.
+  - `create`, `execute`, `read`, `checkMember`, `Caller`, lazy lobby expiry, name index, `DeckSource`, effect sending, MDC.
+  - The `DeadlineScheduler` and `EffectSink` interfaces. Startup steps 2–4 and the "recovery finished" flag. The save-retry loop driven by `unsavedRoomIds`.
+  - Unit tests with fakes of `RoomStore`, `DeadlineScheduler`, `EffectSink` and `DeckSource`, including a failing `RoomStore` for save retry. This step compiles before `timers` exists.
   - Write the new ADR (below).
 - [ ] **7. `timers`**
-  - `reconcile`, the `TaskScheduler` adapter, `TimerFired`.
+  - Implement `DeadlineScheduler` (`reconcile`), the `TaskScheduler` adapter, `TimerFired`.
   - Unit tests with a fake scheduler and clock.
 - [ ] **8. `connections`**
   - Connection counting and commands. Unit tests.
@@ -406,7 +414,9 @@ Each step ends with its own tests passing and a review by the owner before the n
   - One `switch` over `RejectionCode` turns each refusal into today's response: HTTP status and `ProblemDetail` for REST, feedback `code` and `action` for STOMP. `POST /api/room/join` charges the join-password counter only for `WRONG_PASSWORD`. It must match step 1's refusal mapping table line for line.
   - The STOMP auth interceptor keeps authentication and the destination whitelist.
   - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it. It is not on `dev` and step 2 deletes it, so read it from this branch's history: `git show <step-1 receipt commit>:src/main/java/com/pokergame/config/<file>`.
-  - Wire Spring configuration.
+  - Move `RecoveryTrafficGate` here, reading `runtime`'s "recovery finished" flag.
+  - Implement `EffectSink` (STOMP sending).
+  - Wire Spring configuration: `persistence`'s WAL store as `RoomStore`, `timers` as `DeadlineScheduler`, `web` as `EffectSink`, and the health indicator's `BooleanSupplier` to `runtime`.
   - Recreate the timing settings records, keeping the `poker.game` and `poker.room` keys, and register them in `web`'s own Spring configuration class. Their values reach `runtime` and `room` as plain values; `room` never sees Spring.
   - Done when the referee passes.
 - [ ] **10. Finish**
@@ -424,7 +434,7 @@ ADRs 0002, 0003, 0004, 0006 and 0007 stand unchanged.
 
 ## Kept unchanged
 
-- WAL frame format, AES-256-GCM, keyring and key rotation, quarantine, compaction, the health indicator fields, the traffic gate.
+- WAL frame format, AES-256-GCM, keyring and key rotation, quarantine, compaction thresholds, the health indicator fields, the traffic gate's 503 behaviour.
 - JWT format and `PlayerPrincipal` routing (`playerName:roomId:membershipId`), rate limits, payload caps, CORS, trusted-proxy handling, input sanitization rules.
 - Logging standards (`docs/ai/LOGGING.md`) and MDC keys.
 - Every external contract listed under "Fixed constraints".
