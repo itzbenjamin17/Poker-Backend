@@ -45,7 +45,9 @@ Reviewers enforce these standards on every change. System architecture and runti
 
 ## Logging
 
-- Use parameterized SLF4J logs for bounded operational detail and follow [docs/ai/LOGGING.md](docs/ai/LOGGING.md) for MDC propagation, throttling, and secret or hole-card redaction.
+- Use parameterized SLF4J logs for bounded operational detail.
+- Never log JWTs, passwords, encryption keys or hole cards before showdown.
+- Keep the MDC keys (`roomId`, `playerName`, `sessionId`) on background threads and clear them in a `finally` block.
 
 ## Design Invariants
 

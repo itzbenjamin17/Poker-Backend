@@ -78,8 +78,8 @@ The engine follows a **Layered Architecture** with explicit concurrency and dura
 - **Heads-up & Multiplayer (2–10 Players):** Dynamic dealer button, heads-up blind rules, and clockwise seat progression for 2 to 10 players.
 - **Resilient Connections & Win Claiming:** Configurable reconnect grace window (2 minutes by default) allowing dropped players to resume their seats, plus `claim-win` support when all opponents remain disconnected.
 - **Ready Gate & Post-Game Review:** Shared inter-hand countdown with player `ready`/`unready` controls, plus a frozen terminal game review (`GET /api/game/{gameId}/review`) retained after game completion.
-- **Encrypted Restart Recovery:** Per-room AES-256-GCM WALs preserve lobbies, active hands, deck order, hole cards, chips, and scheduled deadlines across a single-server restart without replaying randomness (disabled by default in `.env.example` for local development). Runtime storage failures degrade gracefully to `MEMORY_ONLY` mode while keeping active gameplay online and retrying saves in the background. See [Persistence Operations](docs/persistence-operations.md).
-- **Production Observability & Correlation:** SLF4J + Logback with MDC correlation (`roomId`, `playerName`, `sessionId`), async task context propagation, rolling file persistence (14-day retention, 500MB cap), and custom Actuator health indicators. See [Backend Logging Guide](docs/ai/LOGGING.md).
+- **Encrypted Restart Recovery:** Per-room AES-256-GCM WALs preserve lobbies, active hands, deck order, hole cards, chips, and scheduled deadlines across a single-server restart without replaying randomness (disabled by default in `.env.example` for local development). Runtime storage failures degrade gracefully to `MEMORY_ONLY` mode while keeping active gameplay online and retrying saves in the background.
+- **Production Observability & Correlation:** SLF4J + Logback with MDC correlation (`roomId`, `playerName`, `sessionId`), async task context propagation, rolling file persistence (14-day retention, 500MB cap), and custom Actuator health indicators.
 
 ## 🛡️ Security & Hardening
 
@@ -205,8 +205,6 @@ docker run --rm -p 8080:8080 --env-file .env poker-backend
 
 - [AI & Project Context](docs/ai/PROJECT.md) — Canonical architecture, concurrency model, and developer guide.
 - [Domain Glossary](GLOSSARY.md) — Plain-English definitions of room, game, betting, and recovery terms.
-- [Persistence Operations](docs/persistence-operations.md) — WAL encryption keys, rotation, health checks, and recovery drills.
-- [Backend Logging Guide](docs/ai/LOGGING.md) — MDC correlation, log levels, redaction rules, and diagnostic recipes.
 - [Architecture Decision Records](docs/adr/) — ADRs covering `RoomCoordinator` single-boundary concurrency, encrypted state-image WAL, JWT session-membership validation, unified room and game identity, and epoch-deadline scheduling.
 
 ## 🗺️ Future Roadmap

@@ -549,7 +549,7 @@ Run Maven checks as described in `AGENTS.md` (logs in `.scratch/`).
   - Full `.\mvnw.cmd verify` passes, and every checklist line is ticked or marked redundant.
   - Update `docs/ai/PROJECT.md`, `GLOSSARY.md` (Room runtime, Command, Outcome, Effect, Deadline, Timers, Views), `AGENTS.md`, `CODING_STANDARDS.md` and `README.md`.
   - In ADRs 0002, 0003, 0004, 0006 and 0007, update class names that no longer exist; their decisions stand. ADR-0001 was already marked in step 6, with ADR-0008. Leave ADR-0005 as it is: it is already superseded by ADR-0007.
-  - Update `docs/ai/LOGGING.md`, `docs/persistence-operations.md` and `docs/agents/domain.md` (its ADR list) where they name deleted classes or miss ADR-0008. `LOGGING.md` also has drift from before the redesign to fix: Spring Boot `4.0.6` (now `4.0.9`), a "6-character room identifier" (now a UUID), and `ThreadPoolTaskScheduler` (now `SimpleAsyncTaskScheduler`).
+  - Add ADR-0008 to the ADR list in `docs/agents/domain.md`.
   - Run `../frontend-poker`'s end-to-end tests against the server started with `.\mvnw.cmd spring-boot:test-run "-Dspring-boot.run.profiles=test,frontend-e2e"`. The `frontend-e2e` profile only works together with `test`.
   - Remove the temporary "redesign branch" pointer from `AGENTS.md`.
   - Delete `docs/behaviours.md` and this file.
@@ -573,5 +573,5 @@ The decisions in ADRs 0002, 0003, 0004, 0006 and 0007 stand; step 9 updates the 
 
 - WAL frame format, AES-256-GCM, keyring and key rotation, quarantine, compaction thresholds, the health indicator fields, the traffic gate's 503 behaviour.
 - JWT format and `PlayerPrincipal` routing (`playerName:roomId:membershipId`), rate limits, payload caps, CORS, trusted-proxy handling, input sanitization rules.
-- Logging standards (`docs/ai/LOGGING.md`) and MDC keys.
+- The logging rules in `CODING_STANDARDS.md` and the MDC keys.
 - Every external contract listed under "Fixed constraints".

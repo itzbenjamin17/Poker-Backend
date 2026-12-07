@@ -82,7 +82,7 @@ HTTP uses stateless JWT authentication: create/join, `/ws`, and health/info endp
 
 ## Durable Recovery
 
-[ADR-0001](../adr/0001-encrypted-state-image-wal-with-spring-aop.md) defines encrypted room-snapshot WAL persistence; [persistence operations](../persistence-operations.md) covers keys, backup/rotation, health, retention, and restore drills.
+[ADR-0001](../adr/0001-encrypted-state-image-wal-with-spring-aop.md) defines encrypted room-snapshot WAL persistence.
 
 When enabled, `@DurableMutation` runs PREPARE, executes the annotated method, snapshots an immutable `RoomSnapshot`, and runs authenticated COMMIT—releasing queued `PostSaveActions` client messages and timer registrations only after saving succeeds. Nested `@DurableMutation` calls join the same room transaction; cross-room nesting throws.
 

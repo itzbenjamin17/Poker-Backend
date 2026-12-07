@@ -28,8 +28,8 @@ Canonical architecture and domain invariants live in [docs/ai/PROJECT.md](docs/a
 
 - **Room coordination:** `RoomCoordinator` is the single concurrency boundary per room ([ADR-0007](docs/adr/0007-room-coordinator-single-boundary-concurrency.md)); follow the two-part room-lock rule in [docs/ai/PROJECT.md](docs/ai/PROJECT.md#room-game-and-concurrency-model) and add no independent module locks or transactions.
 - **Module ownership:** Internal lifecycle modules call their owners directly, not `GameLifecycleService` compatibility delegates. Avoid hand-progression/readiness dependency cycles.
-- **Durability:** Preserve `@DurableMutation` boundaries, injected-clock semantics, and `MEMORY_ONLY` runtime persistence-outage behavior ([docs/ai/PROJECT.md](docs/ai/PROJECT.md#durable-recovery), [ADR-0001](docs/adr/0001-encrypted-state-image-wal-with-spring-aop.md), [persistence operations](docs/persistence-operations.md)).
-- **Coding standards and logging:** Reviewers enforce [CODING_STANDARDS.md](CODING_STANDARDS.md) and [docs/ai/LOGGING.md](docs/ai/LOGGING.md).
+- **Durability:** Preserve `@DurableMutation` boundaries, injected-clock semantics, and `MEMORY_ONLY` runtime persistence-outage behavior ([docs/ai/PROJECT.md](docs/ai/PROJECT.md#durable-recovery), [ADR-0001](docs/adr/0001-encrypted-state-image-wal-with-spring-aop.md)).
+- **Coding standards and logging:** Reviewers enforce [CODING_STANDARDS.md](CODING_STANDARDS.md).
 
 ## Issue Tracker And Domain References
 
