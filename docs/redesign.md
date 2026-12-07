@@ -242,7 +242,7 @@ All of those classes are gone after step 2, so those tests could neither compile
   1. `CONNECT`.
   2. `SUBSCRIBE` with a `receipt` header, then wait for the `RECEIPT`. The receipt proves the subscription is ready before any action or snapshot read, so no test can lose a message to that race. Spring's broker registries are not used.
   3. Read the snapshot over HTTP once.
-  4. Merge the snapshot and later pushes by `(handNumber, stateRevision)`, keeping the newest. `stateRevision` alone is not enough because it resets to `1` each hand.
+  4. For public game state (`/game/{gameId}` and `GET …/state`), merge the snapshot and later pushes by `(handNumber, stateRevision)`, keeping the newest. `stateRevision` alone is not enough because it resets to `1` each hand. Room data and private state carry no `stateRevision`, so for them the latest message received is the current one.
   5. Every later change must arrive by push on `/game/{gameId}`, `/room/{roomId}` (including `closedReason`) or `/user/queue/private` (`PrivatePlayerState` and `PlayerFeedbackResponse`). There is no HTTP polling fallback, because it would hide a broken push.
 
   Message waits use Awaitility with a timeout, as the current E2E tests do. Old checks of Spring's own records, such as `awaitNoBrokerSubscription` in `PlayerReconnectE2E`, are deleted: no client can see them, and the test already checks that the player shows as `DISCONNECTED`.
@@ -348,7 +348,7 @@ The test names below are made-up examples.
 Each step ends with its own tests passing and a review by the owner before the next step starts. Run Maven checks as described in `AGENTS.md` (logs in `.scratch/`).
 
 - [ ] **1. Referee and checklist, on the old code**
-  - First, in its own commit: subscribe receipts. Spring's simple broker never answers a `SUBSCRIBE` with a `RECEIPT`, so add an `ExecutorChannelInterceptor` on the client inbound channel in `WebSocketConfig`. It sends the `RECEIPT` once, after the handler that actually records the subscription: the simple broker for `/game/…` and `/room/…`, the user-destination handler for `/user/queue/private`. (That second case works because the broker channel has no thread pool, so the broker records the subscription before the user-destination handler returns.) Clients that send no `receipt` header see no change. Cover it with a test that subscribes to each of the three kinds of destination.
+  - First, in its own commit: subscribe receipts. Spring's simple broker never answers a `SUBSCRIBE` with a `RECEIPT`, so add an `ExecutorChannelInterceptor` on the client inbound channel in `WebSocketConfig`. It sends the `RECEIPT` once, only when that handler finished without an exception (`ex == null`), after the handler that actually records the subscription: the simple broker for `/game/…` and `/room/…`, the user-destination handler for `/user/queue/private`. (That second case works because the broker channel has no thread pool, so the broker records the subscription before the user-destination handler returns.) Clients that send no `receipt` header see no change. Cover it with a test that subscribes to each of the three kinds of destination, plus one refused `SUBSCRIBE` (another room's destination) that must get an `ERROR` and no `RECEIPT`.
   - Add the "redesign branch" pointer to `AGENTS.md` and the test rules above to `CODING_STANDARDS.md`.
   - Rewrite the E2E support and the existing `GameplayLifecycleE2E`, `RoomLobbyE2E` and `PlayerReconnectE2E` to the referee rules. Add tests until the minimum coverage is met.
   - Build `docs/behaviours.md` from every old test file, cross-checked against the `fix:` commits, with redundant lines struck through and given a reason.
@@ -381,7 +381,7 @@ Each step ends with its own tests passing and a review by the owner before the n
 - [ ] **9. `web`**
   - Copy security, filters, rate limits, payload caps, CORS and error mapping across. Controllers and STOMP handlers become translation only.
   - The STOMP auth interceptor keeps authentication and the destination whitelist.
-  - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it.
+  - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it. It is not on `dev` and step 2 deletes it, so read it from this branch's history: `git show <step-1 receipt commit>:src/main/java/com/pokergame/config/<file>`.
   - Wire Spring configuration.
   - Done when the referee passes.
 - [ ] **10. Finish**
