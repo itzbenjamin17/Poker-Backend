@@ -36,11 +36,11 @@ All under `com.pokergame`. Helper classes inside a module are package-private; o
 
 | Package | Owns | Must not contain |
 | --- | --- | --- |
-| `room` | The `Room` aggregate: config, members, host, lobby phase and optional `Game`, as immutable records. All poker rules (betting, pots, showdown, seating, ready gate, hand evaluation). Departure, forfeit, claim-win and game-end rules. Commands, outcomes, effects. The deadlines the room wants. The `Deck` record (a shuffled deck is passed in; the room never shuffles). | Spring, locks, `Clock` (time is passed in), randomness, I/O, DTOs |
+| `room` | The `Room` aggregate: config, members, host, lobby phase and optional `Game`, as immutable records. All poker rules (betting, pots, showdown, seating, ready gate, hand evaluation). Departure, forfeit, claim-win and game-end rules. Commands, outcomes, effects. The deadlines the room wants. The `Deck` record (a shuffled deck is passed in; the room never shuffles). | Spring, Jackson annotations, locks, `Clock` (time is passed in), randomness, I/O, DTOs |
 | `runtime` | `create`, `execute`, `read` and `checkMember`. The room lock (`RoomCoordinator`, `KeyedLockRegistry`, `LockLease`), the live rooms map, the room-name index, the `DeckSource` seam (secure shuffle in prod, stacked deck in runtime tests), the `membershipId` check, lazy lobby expiry, keeping the old state on failure, calling `RoomStore.save` and the 5-second save-retry loop, startup steps 2–4 and the "recovery finished" flag, sending effects, MDC log context. The outward interfaces `DeadlineScheduler` (implemented by `timers`) and `EffectSink` (implemented by `web`). | Poker rules, WAL details (records, checkpoints, compaction) |
 | `timers` | Starting and stopping timers so that running timers match the deadlines the room wants: it implements `runtime`'s `DeadlineScheduler`. The `TaskScheduler` adapter. A fired timer becomes a `TimerFired` command. | Deciding what a timer does |
 | `connections` | Open WebSocket connections per player and the last-tab rule. It sends `PlayerDisconnected` / `PlayerReconnected` and forgets connections when a membership ends. | Room state, timers, locks |
-| `views` | Public snapshot, `PrivatePlayerState` and `RoomDataResponse` projections, the game-end summary, and the response DTOs. | Changing state, sending messages |
+| `views` | Public snapshot, `PrivatePlayerState` and `RoomDataResponse` projections, the game-end summary, and the response DTOs, including the compact card strings the frontend reads (`"AS"`, `"10D"`). | Changing state, sending messages |
 | `persistence` | The `RoomStore` interface and its encrypted WAL implementation: the whole write sequence (PREPARE/COMMIT, checkpoints, compaction thresholds, write-failure tracking), keyring, quarantine, deletion tombstones, and the health indicator. Serializes `Room` records directly as JSON. Loads every saved room at startup and quarantines the ones that fail. It is the only owner of which rooms are unsaved. | Anything from `runtime`, `timers`, `connections` or `web`; locks; servlet filters |
 | `web` | REST controllers, STOMP handlers, JWT and security filters, rate limits, payload caps, CORS, trusted-proxy handling, error mapping to `ProblemDetail`, the STOMP auth interceptor (authentication and destination whitelist; it asks `runtime.checkMember` on `CONNECT` and `SUBSCRIBE`), the recovery traffic gate (503 until `runtime` reports recovery finished), request DTOs, Spring configuration and wiring, and the `EffectSink` implementation that sends over STOMP. | Its own `membershipId` checks (it asks `runtime`), room state, room rules |
 
@@ -131,12 +131,14 @@ public Outcome execute(String roomId, Caller caller, RoomCommand command) {
         Outcome outcome = before.handle(command, clock.instant(), decks.shuffled());
         if (outcome instanceof Applied applied) {
             Room next = views.withNextRevisionIfVisible(before, applied.next());
+            RoomViews nextViews = views.of(next);                // build views first: a failure here keeps `before`
             live.put(roomId, next);                              // keep the new state
-            store.save(roomId, next);                            // failure: stay in memory, retry (ADR-0001)
-            effects.send(views.of(next), applied.effects());
+            names.update(before, next);                          // free the name when the game ends or the room closes
+            store.save(roomId, next);                            // never throws: failures are retried (ADR-0001)
             scheduler.reconcile(roomId, next.deadlines());       // DeadlineScheduler, implemented by timers
+            effects.send(nextViews, applied.effects());          // a send failure is logged; the new state stays
         }
-        return outcome;                                          // throw or Rejected: `before` is still live
+        return outcome;                                          // Rejected, or a throw before live.put: `before` is still live
     }
 }
 public CreatedRoom create(CreateRoom command);                   // new id, lock it, build, save
@@ -147,6 +149,10 @@ public void checkMember(String roomId, Caller caller);           // STOMP CONNEC
 - **`Caller`** is either `Player`, carrying the name, roomId and membershipId from the JWT, or `System` (timers, connections, recovery). Only `POST /api/room/create` and `POST /api/room/join` use an anonymous caller. Every other route, including `GET /api/room/{roomId}`, uses a `Player` caller with an active membership, as today.
 - **Membership on STOMP `CONNECT` and `SUBSCRIBE`.** These frames stop at Spring's broker and never reach `execute`, so the STOMP auth interceptor calls `checkMember(roomId, caller)`. It takes the room lock and checks the `membershipId` (ADR-0002) without changing anything. On `CONNECT` it runs before `connections` counts the connection, so a stale token can never cause a `PlayerReconnected`, which runs as `System` and skips the check. `SEND` goes through `execute` and is checked there.
 - **Lazy lobby expiry.** A lobby can pass its inactivity deadline before its timer fires. Before any `execute` or `read` for a `Player` or anonymous caller, the runtime asks `Room.lobbyExpired(now)`. If it is true, it closes the lobby on the normal `TimerFired(LOBBY_INACTIVITY)` path (save, `RoomClosed` effect, stop timers) and returns `Rejected(ROOM_EXPIRED)`. `web` maps that to today's responses: `400` "Room has expired due to inactivity." on join, `404` "Room not found" on the other routes. This applies to the lobby deadline only; applying other overdue deadlines early (a turn timeout, for example) would refuse late actions that are accepted today. It also means `read` is not always read-only.
+- **Room names** live in the name index, a concurrent map that is never held while waiting for a room lock (ADR-0007 rule 6).
+  - `create` reserves the name with one atomic `putIfAbsent`. If creating the room fails after that, it releases the name.
+  - The name is released as soon as the game finishes, not when the finished room is removed, so a new room can take the name while players still read the review (`eaaa3b6`).
+  - The name is released when the room closes.
 - **Join** looks up the room name in the name index without taking the room lock (ADR-0007 rule 6). It then calls `execute(roomId, anonymous, JoinRoom)`. The outcome carries the new `membershipId`, and `web` mints the JWT.
 - **`stateRevision`** goes up only when the public view actually changes. It resets to `1` at the start of each hand.
 - **Save failure** (ADR-0001):
@@ -193,11 +199,12 @@ Views are pure functions of `Room`: `publicView(room)`, `privateView(room, playe
 - **`RoomStore`** is the interface `runtime` uses: `save`, `loadAll`, `delete` and `unsavedRoomIds`. The store is the only owner of which rooms are unsaved; a successful save clears that room.
 - **Health.** `PersistenceHealthIndicator` stays in `persistence`. It reads `unsavedRoomCount`, healthy, last error and WAL count from the store, and `recoveryComplete` from a `BooleanSupplier` that step 9 connects to `runtime`. So `persistence` imports nothing from `runtime`.
 - `Room` records go to JSON with Jackson and then into the existing encrypted frames. There are no snapshot classes and no mapper. Record constructors check the same rules on load as on creation.
-- **Startup:** step 1 is `persistence`; steps 2–4 are `runtime`.
-  1. `RoomStore.loadAll()` loads every room. A file that fails to load is quarantined.
-  2. Fill `live` and the name index.
-  3. Run `execute(roomId, System, ServerRestarted(now))` for each room. This marks everyone disconnected with a fresh grace deadline (ADR-0001).
-  4. Run `reconcile` through `DeadlineScheduler`, then set the "recovery finished" flag.
+- **Save wrapper.** Each saved payload is a small `persistence`-only record, `WalRecord(boolean deleted, Room room)`. A deletion tombstone is `deleted = true` with no room. `runtime` never sees the wrapper.
+- **Jackson setup lives in `persistence`.** `room` has no Jackson annotations, so `persistence` configures the mapper: mixins where a sealed type or a value such as `Card` needs them, and today's strict `FAIL_ON_UNKNOWN_PROPERTIES` and `FAIL_ON_MISSING_CREATOR_PROPERTIES`, so a corrupt file is quarantined instead of loaded half-filled. Cards are saved in `persistence`'s own format; the frontend's `"AS"` strings come from `views`.
+- **Startup:** step 1 is `persistence`; steps 2–3 are `runtime`.
+  1. `RoomStore.loadAll()` loads every room. A file that fails to load is quarantined. A missing encryption key or an unreadable save directory stops startup (ADR-0001).
+  2. Fill `live`, and the name index with every room whose game has not finished.
+  3. Run `execute(roomId, System, ServerRestarted(now))` for each room. This marks everyone disconnected with a fresh grace deadline (ADR-0001), and `execute` starts that room's timers. Then set the "recovery finished" flag.
 
   The traffic gate in `web` returns 503 until the flag is set.
 - **Save retry** is `runtime`'s. Every 5 s it asks `RoomStore.unsavedRoomIds()` and, under each room's lock, saves that room's latest live state again. It keeps no count of its own.
@@ -403,7 +410,7 @@ Each step ends with its own tests passing and a review by the owner before the n
   - `create`, `execute`, `read`, `checkMember`, `Caller`, lazy lobby expiry, name index, `DeckSource`, effect sending, MDC.
   - The `DeadlineScheduler` and `EffectSink` interfaces. Startup steps 2–4 and the "recovery finished" flag. The save-retry loop driven by `unsavedRoomIds`.
   - Unit tests with fakes of `RoomStore`, `DeadlineScheduler`, `EffectSink` and `DeckSource`, including a failing `RoomStore` for save retry. This step compiles before `timers` exists.
-  - Write the new ADR (below).
+  - Write `docs/adr/0008-explicit-room-runtime-with-immutable-room-state.md` (see ADRs below).
 - [ ] **7. `timers`**
   - Implement `DeadlineScheduler` (`reconcile`), the `TaskScheduler` adapter, `TimerFired`.
   - Unit tests with a fake scheduler and clock.
@@ -416,18 +423,29 @@ Each step ends with its own tests passing and a review by the owner before the n
   - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it. It is not on `dev` and step 2 deletes it, so read it from this branch's history: `git show <step-1 receipt commit>:src/main/java/com/pokergame/config/<file>`.
   - Move `RecoveryTrafficGate` here, reading `runtime`'s "recovery finished" flag.
   - Implement `EffectSink` (STOMP sending).
+  - Recreate the Spring infrastructure step 2 deleted (read it from `dev`):
+    - the virtual-thread `SimpleAsyncTaskScheduler` with `MdcTaskDecorator` and a 15 s shutdown timeout (`AsyncConfiguration`), and `@EnableScheduling`;
+    - the `Clock` bean (`GameClockConfig`);
+    - `PasswordEncoder`;
+    - the `poker.persistence.enabled` condition.
   - Wire Spring configuration: `persistence`'s WAL store as `RoomStore`, `timers` as `DeadlineScheduler`, `web` as `EffectSink`, and the health indicator's `BooleanSupplier` to `runtime`.
   - Recreate the timing settings records, keeping the `poker.game` and `poker.room` keys, and register them in `web`'s own Spring configuration class. Their values reach `runtime` and `room` as plain values; `room` never sees Spring.
   - Done when the referee passes.
 - [ ] **10. Finish**
   - Full `.\mvnw.cmd verify` passes, and every checklist line is ticked or marked redundant.
   - Update `docs/ai/PROJECT.md`, `GLOSSARY.md` (Room runtime, Command, Outcome, Effect, Deadline, Timers, Connections, Views), `AGENTS.md`, `CODING_STANDARDS.md` and `README.md`.
+  - Update class names in ADRs 0001–0007 that no longer exist. Their decisions stand.
   - Delete `docs/behaviours.md` and this file.
 
 ## ADRs
 
-**New ADR (step 6): "Explicit room runtime with immutable Room state".**
-- It replaces the Spring AOP / `@DurableMutation` part of ADR-0001. The rest of ADR-0001 stands: WAL, encryption and save-failure policy. Mark the replaced part in ADR-0001.
+**New ADR (step 6): `docs/adr/0008-explicit-room-runtime-with-immutable-room-state.md`.**
+- It replaces these parts of ADR-0001, which must be marked as replaced there:
+  - the Spring AOP / `@DurableMutation` boundary and the aspect-driven PREPARE/COMMIT sequence (now inside `RoomStore.save`);
+  - `RoomSnapshot` and `RoomSnapshotMapper`;
+  - the rejected alternative "serializing live Java domain objects directly". It was rejected because locks and schedulers would leak into save files. Immutable `Room` records hold neither, so the reason no longer applies, and the new ADR reverses that rejection.
+
+  The rest of ADR-0001 stands: WAL, encryption, quarantine, fail-fast startup and the save-failure policy.
 - It also records why a failed command leaves no half-changed state: the runtime keeps the old, immutable `Room`.
 
 ADRs 0002, 0003, 0004, 0006 and 0007 stand unchanged.
