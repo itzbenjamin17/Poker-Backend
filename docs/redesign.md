@@ -457,31 +457,55 @@ The test names below are made-up examples.
 
 ## Work order
 
-Each step ends with its own tests passing and a review by the owner before the next step starts. Run Maven checks as described in `AGENTS.md` (logs in `.scratch/`).
+Run Maven checks as described in `AGENTS.md` (logs in `.scratch/`).
+
+**Review gates.** The owner reviews the code at each gate before any work past it starts. There are 15: one at the end of every step, plus extra ones inside steps 1, 3, 6 and 8, placed where later work builds on a shape that is still cheap to change, and before anything hard to undo.
+- Each gate ends with a commit, so the owner reviews `git diff <previous gate>..HEAD`.
+- At each gate the agent stops and gives a short note: the commit range, the test commands run and their results, the checklist lines ticked, and anything done differently from this plan, with the reason.
+- Work past a gate starts only when the owner says go. Requested changes are made and shown before moving on.
+
+| Gate | Where | What the owner looks at | Why here |
+| --- | --- | --- | --- |
+| 1a | The subscribe-receipt commit | The interceptor and `SubscribeReceiptE2E` | The one change to the frozen contract, small enough to review alone |
+| 1b | Referee support and the three rewritten E2E classes, before more tests | The HTTP/STOMP client, the waiting rules, token decoding | Every later referee test copies this style |
+| 1c | End of step 1 | `docs/behaviours.md`, the refusal mapping table, a passing referee | Last chance before the old code is deleted; steps 3–8 are measured against it |
+| 2 | End of step 2 | `pom.xml`, `PokerApplication`, the list of kept tests | The rest is deletions |
+| 3a | `room` shapes, no rules yet | Records, commands, outcomes, effects, `RejectionCode`, `Deadline` / `DeadlineKey`, `Room.create`, the `handle` switch, the immutability and `toString()` tests | `views`, `persistence` and `runtime` all read these records |
+| 3b | Lobby and hand play | Join, leave, start, host transfer, betting, pots, showdown, the ready gate | The bulk of the poker rules |
+| 3c | End of step 3 | Time-driven rules, disconnect and forfeit, claim-win, game end, restart, the ticked `room` checklist lines | The checklist's edge cases live here |
+| 4 | End of step 4 | Views and the privacy tests | Small step |
+| 5 | End of step 5 | The store's changes from `dev` (no locks, one `save`), the JSON mapper, tombstones, the ITs | Mostly copied code: review the diff from `dev`'s version |
+| 6a | `execute`, `apply`, `Caller`, `Result`, `create` / `join` / `submit`, with fakes | The core loop | Everything else in `runtime` hangs off it |
+| 6b | End of step 6 | Connections, startup, save retry, shutdown, ADR-0008 | Concurrency and restart details |
+| 7 | End of step 7 | `reconcile` and its tests | Small step |
+| 8a | The server boots: controllers, STOMP handlers, `EffectSink`, the refusal `switch` | The code and the first referee run, with which tests fail and why | First time the whole server runs |
+| 8b | End of step 8 | A full `verify` passing, security ITs | The referee judges |
+| 9 | Before the merge | The doc updates, every checklist line ticked or struck through | Final sign-off |
 
 - [ ] **1. Referee and checklist, on the old code**
-  - First, in its own commit: subscribe receipts. Spring's simple broker never answers a `SUBSCRIBE` with a `RECEIPT`, so add `SubscribeReceiptInterceptor` (in `com.pokergame.config`), an `ExecutorChannelInterceptor` on the client inbound channel, registered in `WebSocketConfig`. It sends the `RECEIPT` once, after the handler that actually records the subscription (the simple broker for `/game/…` and `/room/…`, the user-destination handler for `/user/queue/private`), and only if that handler finished without an exception (`ex == null`). (That second case works because the broker channel has no thread pool, so the broker records the subscription before the user-destination handler returns.) Clients that send no `receipt` header see no change. Cover it with `SubscribeReceiptE2E` in `src/test/java/com/pokergame/e2e/`, so it survives step 2: it subscribes to each of the three kinds of destination, plus one refused `SUBSCRIBE` (another room's destination) that must get an `ERROR` and no `RECEIPT`.
+  - First, in its own commit: subscribe receipts. Spring's simple broker never answers a `SUBSCRIBE` with a `RECEIPT`, so add `SubscribeReceiptInterceptor` (in `com.pokergame.config`), an `ExecutorChannelInterceptor` on the client inbound channel, registered in `WebSocketConfig`. It sends the `RECEIPT` once, after the handler that actually records the subscription (the simple broker for `/game/…` and `/room/…`, the user-destination handler for `/user/queue/private`), and only if that handler finished without an exception (`ex == null`). (That second case works because the broker channel has no thread pool, so the broker records the subscription before the user-destination handler returns.) Clients that send no `receipt` header see no change. Cover it with `SubscribeReceiptE2E` in `src/test/java/com/pokergame/e2e/`, so it survives step 2: it subscribes to each of the three kinds of destination, plus one refused `SUBSCRIBE` (another room's destination) that must get an `ERROR` and no `RECEIPT`. **Gate 1a.**
   - Add the "redesign branch" pointer to `AGENTS.md`. In `CODING_STANDARDS.md`'s Tests section, replace the lines that conflict with the rules above ("unit tests map 1:1 to production classes" and "internal beans are allowed in E2E for setup, cleanup and waiting") with the tiers, the banned list and the referee rules.
   - Add `src/test/resources/application-e2e.properties` with the short timings.
-  - Rewrite the E2E support and the existing `GameplayLifecycleE2E`, `RoomLobbyE2E` and `PlayerReconnectE2E` to the referee rules. Add tests until the minimum coverage is met.
+  - Rewrite the E2E support and the existing `GameplayLifecycleE2E`, `RoomLobbyE2E` and `PlayerReconnectE2E` to the referee rules. **Gate 1b.** Then add tests until the minimum coverage is met.
   - Build `docs/behaviours.md` from every old test file, cross-checked against the `fix:` commits, with redundant lines struck through and given a reason.
   - Add a refusal mapping table to `docs/behaviours.md`: every refusal the old server makes, with its HTTP status and `ProblemDetail` text, or its STOMP feedback `code` and `action`, or its `ERROR` frame, and whether it charges the join-password counter. The referee covers the common cases; this table covers every code, and step 8 must reproduce it.
-  - Done when `.\mvnw.cmd verify "-Dgroups=e2e"` passes against the production code, unchanged except for the subscribe-receipt interceptor, and the owner has reviewed `docs/behaviours.md` and its refusal mapping table.
+  - Done when `.\mvnw.cmd verify "-Dgroups=e2e"` passes against the production code, unchanged except for the subscribe-receipt interceptor, and the owner has reviewed `docs/behaviours.md` and its refusal mapping table. **Gate 1c.**
 - [ ] **2. Clear the old code**
   - Delete everything under `src/main/java/com/pokergame` except `PokerApplication.java`.
   - Strip `PokerApplication` to a bare `@SpringBootApplication` (keeping the `UserDetailsServiceAutoConfiguration` exclude): remove `@EnableConfigurationProperties(…)` and its imports, which name the deleted timing settings records. From here on it never lists another module's classes. Each module that has settings registers them in its own Spring configuration class with `@EnableConfigurationProperties`, as `PersistenceConfiguration` does today.
   - Delete every test except the referee suite and its support, and `testutil/MutableClock` and `testutil/DeterministicTaskScheduler`, which import nothing from the project and are already the fake clock and scheduler later steps need.
   - Remove `spring-boot-starter-aspectj` from `pom.xml`: the aspect is gone.
-  - Done when `.\mvnw.cmd test` compiles and passes. The referee is expected to fail until step 8.
+  - Done when `.\mvnw.cmd test` compiles and passes. The referee is expected to fail until step 8. **Gate 2.**
 - [ ] **3. `room`**
-  - Records, `Room.handle` and its package-private helpers, commands (including `TimerFired`), outcomes, effects, deadlines, `Deck`, the `stateRevision` rule and the overdue-deadline refusals.
-  - Copy `HandEvaluator` across as it is: it is already pure. Copy `PotCalculator` and `ShowdownResolver` and rework the parts that read or change the old models (`PotCalculator.trackContribution`, `ShowdownResolver`) to take and return values. `ShowdownResolver` loses its SLF4J logger, because `room` never logs. Their existing tests may be copied too, where they meet the test rules.
-  - Add the immutability and redacted-`toString()` tests. The immutability test starts at `Room` and walks the record components and sealed subtypes recursively, so it needs no classpath scanning and no new dependency.
-  - Done when `.\mvnw.cmd test` passes and the `room` unit tests cover every checklist line that belongs to rules.
+  - **Shapes first:** records, `Room.create`, commands (including `TimerFired`), outcomes, effects, `RejectionCode`, `Deadline` and `DeadlineKey`, `Deck`, and the `handle` switch with no rules behind it yet. Add the immutability and redacted-`toString()` tests. The immutability test starts at `Room` and walks the record components and sealed subtypes recursively, so it needs no classpath scanning and no new dependency. **Gate 3a.**
+  - **Lobby and hand play:** join, leave, start, host transfer, betting, pots, showdown, the ready gate and the `stateRevision` rule, in package-private helpers behind `handle`. **Gate 3b.**
+  - **Time and endings:** time-driven rules, disconnect grace and forfeit, claim-win, game end, what happens after a restart, and the overdue-deadline refusals.
+  - Copy `HandEvaluator` across as it is: it is already pure. Copy `PotCalculator` and `ShowdownResolver` and rework the parts that read or change the old models (`PotCalculator.trackContribution`, `ShowdownResolver`) to take and return values. `ShowdownResolver` loses its SLF4J logger, because `room` never logs. Their existing tests may be copied too, where they meet the test rules. This is part of gate 3b.
+  - Done when `.\mvnw.cmd test` passes and the `room` unit tests cover every checklist line that belongs to rules. **Gate 3c.**
 - [ ] **4. `views`**
   - State DTOs copied with the same JSON shape. Pure projections of `Room` and the current time.
   - Unit tests, including privacy guards (no deck, no other player's hole cards).
-  - Done when `.\mvnw.cmd test` passes and every views-and-privacy checklist line is ticked.
+  - Done when `.\mvnw.cmd test` passes and every views-and-privacy checklist line is ticked. **Gate 4.**
 - [ ] **5. `persistence`**
   - Copy the WAL store (without lock code or `@VisibleForTesting`, which step 2 deleted), keyring, quarantine and health indicator (reading `RecoveryStatus`).
   - Copy `PersistenceConfiguration` without `@EnableAspectJAutoProxy`, which no longer compiles once `spring-boot-starter-aspectj` is gone. It keeps the `poker.persistence.enabled` switch.
@@ -490,21 +514,22 @@ Each step ends with its own tests passing and a review by the owner before the n
   - `PersistenceConfiguration` keeps registering `PersistenceProperties` (`poker.persistence`).
   - JSON serialization of `Room` through `StoredRoom`, with `persistence`'s own mapper and the round-trip test. `delete` with its tombstone. `quarantine`. `loadAll` with quarantine and the room-ID check, skipping and removing tombstoned rooms.
   - ITs on a temp directory, covering disk faults, write-failure tracking, quarantine, compaction, tombstones and `MEMORY_ONLY` health. Their existing tests may be copied where they meet the test rules; a copied `EncryptedWalStoreTest` must be renamed `EncryptedWalStoreIT` and tagged `@Tag("integration")` (Surefire runs only `*Test`, Failsafe only `*IT` and `*E2E`, so a retag alone runs it nowhere), and lose its `RoomCoordinator` / `LockLease` code and the test that checks writes without the lock fail.
-  - Done when `.\mvnw.cmd test` and `.\mvnw.cmd verify "-Dgroups=integration"` pass (the referee is still failing, so not a full `verify`) and every persistence checklist line except restart is ticked.
+  - Done when `.\mvnw.cmd test` and `.\mvnw.cmd verify "-Dgroups=integration"` pass (the referee is still failing, so not a full `verify`) and every persistence checklist line except restart is ticked. **Gate 5.**
 - [ ] **6. `runtime`**
   - Copy `RoomCoordinator`, `KeyedLockRegistry` and `LockLease` across as they are (dropping `@VisibleForTesting`), with their own tests. Copy `MdcKeys` and `MdcUtils` from `dev`.
   - `RoomRuntime`: `create` (through `Room.create`), `findRoomId`, `join` (with the password check passed in), `submit`, the read methods with their viewing checks, `checkMember`, `Caller`, the `Result` type, `execute` and `apply` (including the `RoomClosed` branch), lazy lobby expiry, the name index with conditional release, ID generation, `DeckSource`, choosing which views to send, effect sending, the `shuttingDown` flag and shutdown, logging, MDC.
   - The timing settings records, keeping the `poker.game` and `poker.room` keys, registered in `runtime`'s own Spring configuration class, which also provides the `Clock`. `runtime` turns them into the `RoomTimings` value it passes to `room`; `room` never sees Spring.
+  - **Gate 6a**, once `execute`, `apply`, `Caller`, `Result` and `create` / `join` / `submit` work against the fakes, before connections, startup, save retry and shutdown.
   - Connections per membership as session-ID sets: `onSocketConnected`, `onSocketDisconnected`, the last-tab rule.
   - The `DeadlineScheduler` and `EffectSink` interfaces. Startup steps 2–3 (with quarantine when `ServerRestarted` fails), `RecoveryStatus` and the readiness events. The save-retry loop driven by `unsavedRoomIds` and `poker.persistence.retry-interval-ms`, including retried deletes.
   - Unit tests with fakes of `RoomStore`, `DeadlineScheduler`, `EffectSink` and `DeckSource`, including a failing `RoomStore` for save retry. This step compiles before `timers` exists.
   - Write `docs/adr/0008-explicit-room-runtime-with-immutable-room-state.md` (see ADRs below).
-  - Done when `.\mvnw.cmd test` passes, ADR-0008 is written, and every lock, save, effects and connection checklist line is ticked.
+  - Done when `.\mvnw.cmd test` passes, ADR-0008 is written, and every lock, save, effects and connection checklist line is ticked. **Gate 6b.**
 - [ ] **7. `timers`**
   - Implement `DeadlineScheduler` (`reconcile` with the per-call callback, `cancelAll`) and the `TaskScheduler` adapter, with `cancel(false)` and identity-checked removal. Handle `TaskRejectedException` during shutdown.
   - Recreate the scheduler setup from `dev`'s `AsyncConfiguration`: the virtual-thread `SimpleAsyncTaskScheduler` with `MdcTaskDecorator` (copied into `timers`) and a 15 s shutdown timeout, and `@EnableScheduling`.
   - Unit tests with a fake scheduler and clock.
-  - Done when `.\mvnw.cmd test` passes and every timers checklist line is ticked.
+  - Done when `.\mvnw.cmd test` passes and every timers checklist line is ticked. **Gate 7.**
 - [ ] **8. `web`**
   - Copy security, filters, rate limits, payload caps, CORS and error mapping across, with `SecurityUtils` and `LogThrottler`. Controllers and STOMP handlers become translation only.
   - The WebSocket connect/disconnect listener: it calls `runtime.onSocketConnected` / `onSocketDisconnected` with the session's `Player` caller and keeps the `sessionId` → principal map. Rate-limit buckets are cleared through `EffectSink` on `MembershipEnded` and `RoomClosed`, never on the last tab closing; keep the periodic idle-bucket eviction.
@@ -517,8 +542,9 @@ Each step ends with its own tests passing and a review by the owner before the n
   - Implement `EffectSink` (STOMP sending, private messages routed by `playerName:roomId:membershipId`, no room message for a `RoomClosed` without a reason, rate-limit bucket cleanup).
   - Recreate `PasswordEncoder` from `dev`. (The scheduler setup is step 7, the `Clock` and timing settings step 6, the persistence switch step 5.)
   - Spring wiring by component scanning (see Modules): no central wiring class, and `@Lazy` only where our beans meet Spring's WebSocket configuration. Copy `WebSocketConfig` and `SecurityConfig` details as they are: broker heartbeats `[10000, 10000]` with the `messageBrokerTaskScheduler`, the `@AuthenticationPrincipal PlayerPrincipal` argument resolver, filter order, and `/actuator/health` open to everyone.
+  - **Gate 8a**, once the server boots with the controllers, STOMP handlers, `EffectSink` and the refusal `switch`: the first referee run, with which tests fail and why.
   - `web` `*IT`s for security and filters.
-  - Done when the full `.\mvnw.cmd verify` passes, including the referee, and every tokens, security, rate-limit and payload-cap checklist line is ticked.
+  - Done when the full `.\mvnw.cmd verify` passes, including the referee, and every tokens, security, rate-limit and payload-cap checklist line is ticked. **Gate 8b.**
 - [ ] **9. Finish**
   - Full `.\mvnw.cmd verify` passes, and every checklist line is ticked or marked redundant.
   - Update `docs/ai/PROJECT.md`, `GLOSSARY.md` (Room runtime, Command, Outcome, Effect, Deadline, Timers, Views), `AGENTS.md`, `CODING_STANDARDS.md` and `README.md`.
@@ -527,6 +553,7 @@ Each step ends with its own tests passing and a review by the owner before the n
   - Run `../frontend-poker`'s end-to-end tests against the server started with `.\mvnw.cmd spring-boot:test-run "-Dspring-boot.run.profiles=test,frontend-e2e"`. The `frontend-e2e` profile only works together with `test`.
   - Remove the temporary "redesign branch" pointer from `AGENTS.md`.
   - Delete `docs/behaviours.md` and this file.
+  - **Gate 9**, before the merge.
 
 ## ADRs
 
