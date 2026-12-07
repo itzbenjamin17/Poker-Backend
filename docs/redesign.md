@@ -23,8 +23,9 @@ The work is a clean rewrite from the bottom up. Parts that are already good are 
   - `ProblemDetail` errors
   - JWT claims
   - `(handNumber, stateRevision)` ordering
+  - a `RECEIPT` for every `SUBSCRIBE` that carries a `receipt` header (added in step 1)
 
-  The only allowed change is fewer redundant broadcasts. `../frontend-poker` needs no change.
+  The only other allowed change is fewer redundant broadcasts. `../frontend-poker` needs no change.
 - **Configuration names kept.** `application*.properties` keys and environment variables keep their names, so deployment config and the test profiles still work.
 - **Single server, permanently** (ADR-0003). The room lock, live state and timers are in memory, with one WAL writer per room.
 - **`dev` is frozen** until `redesign` merges.
@@ -237,9 +238,14 @@ All of those classes are gone after step 2, so those tests could neither compile
   - The referee has its own small HTTP/STOMP client support in the same package. It does not use today's `testutil` classes, which depend on internals.
 - **Location and running:** `src/test/java/com/pokergame/e2e/`, with class names ending in `E2E`. Run it with `.\mvnw.cmd verify "-Dgroups=e2e"`. It is not part of `.\mvnw.cmd test`, so steps 3–8 can run their unit tests while the referee is failing.
 - **Isolation:** every test creates rooms with unique names (a random suffix), so tests are independent and can run in any order. There is no teardown through internals; rooms are left or expire.
-- **Waiting:**
-  - STOMP `RECEIPT` frames confirm subscriptions; broker registries are not used.
-  - Message waits use Awaitility with a timeout, as the current E2E tests do.
+- **Waiting:** the referee follows the same order as the frontend.
+  1. `CONNECT`.
+  2. `SUBSCRIBE` with a `receipt` header, then wait for the `RECEIPT`. The receipt proves the subscription is ready before any action or snapshot read, so no test can lose a message to that race. Spring's broker registries are not used.
+  3. Read the snapshot over HTTP once.
+  4. Merge the snapshot and later pushes by `(handNumber, stateRevision)`, keeping the newest. `stateRevision` alone is not enough because it resets to `1` each hand.
+  5. Every later change must arrive by push on `/game/{gameId}`, `/room/{roomId}` (including `closedReason`) or `/user/queue/private` (`PrivatePlayerState` and `PlayerFeedbackResponse`). There is no HTTP polling fallback, because it would hide a broken push.
+
+  Message waits use Awaitility with a timeout, as the current E2E tests do. Old checks of Spring's own records, such as `awaitNoBrokerSubscription` in `PlayerReconnectE2E`, are deleted: no client can see them, and the test already checks that the player shows as `DISCONNECTED`.
 - **Tokens:** read `playerName`, `roomId` and `membershipId` by Base64-decoding the JWT payload, not through `JwtService`.
 - **Timers:** a test profile sets short timings (turn allowance, ready countdown, game-end display, disconnect grace, game and lobby inactivity), so real timers fire within seconds. The property names are kept, so the same profile works on the old and the new code.
 - **Restarts:** a restart test stops the server and boots a second one on the same WAL directory and keys, then checks over HTTP and STOMP that the game carried on.
@@ -342,10 +348,11 @@ The test names below are made-up examples.
 Each step ends with its own tests passing and a review by the owner before the next step starts. Run Maven checks as described in `AGENTS.md` (logs in `.scratch/`).
 
 - [ ] **1. Referee and checklist, on the old code**
+  - First, in its own commit: subscribe receipts. Spring's simple broker never answers a `SUBSCRIBE` with a `RECEIPT`, so add an `ExecutorChannelInterceptor` on the client inbound channel in `WebSocketConfig`. It sends the `RECEIPT` once, after the handler that actually records the subscription: the simple broker for `/game/…` and `/room/…`, the user-destination handler for `/user/queue/private`. (That second case works because the broker channel has no thread pool, so the broker records the subscription before the user-destination handler returns.) Clients that send no `receipt` header see no change. Cover it with a test that subscribes to each of the three kinds of destination.
   - Add the "redesign branch" pointer to `AGENTS.md` and the test rules above to `CODING_STANDARDS.md`.
   - Rewrite the E2E support and the existing `GameplayLifecycleE2E`, `RoomLobbyE2E` and `PlayerReconnectE2E` to the referee rules. Add tests until the minimum coverage is met.
   - Build `docs/behaviours.md` from every old test file, cross-checked against the `fix:` commits, with redundant lines struck through and given a reason.
-  - Done when `.\mvnw.cmd verify "-Dgroups=e2e"` passes against the unchanged production code.
+  - Done when `.\mvnw.cmd verify "-Dgroups=e2e"` passes against the production code, unchanged except for the subscribe-receipt interceptor.
 - [ ] **2. Clear the old code**
   - Delete everything under `src/main/java/com/pokergame` except `PokerApplication.java`.
   - Delete every test except the referee suite and its support.
@@ -374,6 +381,7 @@ Each step ends with its own tests passing and a review by the owner before the n
 - [ ] **9. `web`**
   - Copy security, filters, rate limits, payload caps, CORS and error mapping across. Controllers and STOMP handlers become translation only.
   - The STOMP auth interceptor keeps authentication and the destination whitelist.
+  - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it.
   - Wire Spring configuration.
   - Done when the referee passes.
 - [ ] **10. Finish**
