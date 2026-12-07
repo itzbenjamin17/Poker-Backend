@@ -302,7 +302,7 @@ class WebSocketAdviceAndBoundaryIT {
                 feedback.complete(reply);
             }
         });
-        stomp.awaitUserBrokerSubscription(jwtService.extractPrincipal(token).getName(), PRIVATE_QUEUE);
+        stomp.awaitUserBrokerSubscription(jwtService.parseValidPrincipal(token).orElseThrow().getName(), PRIVATE_QUEUE);
         return feedback;
     }
 

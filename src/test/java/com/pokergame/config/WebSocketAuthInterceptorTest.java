@@ -16,6 +16,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -81,8 +82,7 @@ class WebSocketAuthInterceptorTest {
         accessor.setLeaveMutable(true);
         Message<byte[]> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
 
-        when(jwtService.isTokenValid(VALID_TOKEN)).thenReturn(true);
-        when(jwtService.extractPrincipal(VALID_TOKEN)).thenReturn(principal);
+        when(jwtService.parseValidPrincipal(VALID_TOKEN)).thenReturn(Optional.of(principal));
 
         Message<?> result = interceptor.preSend(message, null);
         StompHeaderAccessor resultAccessor = StompHeaderAccessor.wrap(result);
@@ -128,7 +128,7 @@ class WebSocketAuthInterceptorTest {
         accessor.setNativeHeader("Authorization", "Bearer invalid");
         Message<byte[]> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
 
-        when(jwtService.isTokenValid("invalid")).thenReturn(false);
+        when(jwtService.parseValidPrincipal("invalid")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> interceptor.preSend(message, null))
                 .isInstanceOf(MessagingException.class)
@@ -287,8 +287,7 @@ class WebSocketAuthInterceptorTest {
         connectAccessor.setNativeHeader("Authorization", "Bearer " + VALID_TOKEN);
         connectAccessor.setLeaveMutable(true);
         Message<byte[]> connectMsg = MessageBuilder.createMessage(new byte[0], connectAccessor.getMessageHeaders());
-        when(jwtService.isTokenValid(VALID_TOKEN)).thenReturn(true);
-        when(jwtService.extractPrincipal(VALID_TOKEN)).thenReturn(stalePrincipal);
+        when(jwtService.parseValidPrincipal(VALID_TOKEN)).thenReturn(Optional.of(stalePrincipal));
 
         assertThatThrownBy(() -> interceptor.preSend(connectMsg, null))
                 .isInstanceOf(AccessDeniedException.class)

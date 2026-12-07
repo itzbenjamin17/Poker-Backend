@@ -8,7 +8,7 @@ import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
 import java.time.Clock;
 import java.util.Date;
-import java.util.UUID;
+import java.util.Optional;
 import javax.crypto.SecretKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,17 +57,6 @@ public class JwtService {
     }
 
     /**
-     * Generates a signed JWT for the given player and room.
-     *
-     * @param playerName player identity stored as the token subject
-     * @param roomId room identity stored as a required claim
-     * @return signed token with the configured expiry
-     */
-    public String generateToken(String playerName, String roomId) {
-        return generateToken(playerName, roomId, UUID.randomUUID().toString());
-    }
-
-    /**
      * Generates a signed JWT for the given player, room, and membership ID.
      *
      * @param playerName player identity stored as the token subject
@@ -91,89 +80,30 @@ public class JwtService {
     }
 
     /**
-     * Validates the token signature, expiry, and required claims.
+     * Validates a JWT's signature, expiry, and required claims and builds the principal in a single pass.
      *
-     * @param token encoded JWT to validate
-     * @return {@code true} when the token is trusted and identifies a player and room
+     * @param token encoded JWT to validate and parse
+     * @return populated {@link PlayerPrincipal} when valid, or empty when missing, untrusted, expired, or incomplete
      */
-    public boolean isTokenValid(String token) {
+    public Optional<PlayerPrincipal> parseValidPrincipal(String token) {
+        if (token == null || token.isBlank()) {
+            return Optional.empty();
+        }
         try {
             Claims claims = parseClaims(token);
             String subject = claims.getSubject();
             String roomId = claims.get("roomId", String.class);
             String membershipId = resolveMembershipId(claims);
-            return subject != null && !subject.isBlank() && roomId != null && !roomId.isBlank()
-                    && membershipId != null && !membershipId.isBlank();
+            if (subject == null || subject.isBlank()
+                    || roomId == null || roomId.isBlank()
+                    || membershipId == null || membershipId.isBlank()) {
+                return Optional.empty();
+            }
+            return Optional.of(new PlayerPrincipal(subject, roomId, membershipId));
         } catch (Exception e) {
             logger.debug("JWT validation failed: {}", e.getClass().getSimpleName());
-            return false;
+            return Optional.empty();
         }
-    }
-
-    /**
-     * Extracts the player principal from a valid token.
-     *
-     * @param token encoded, valid JWT
-     * @return principal containing the player and room identities
-     * @throws IllegalArgumentException if required claims are missing
-     */
-    public PlayerPrincipal extractPrincipal(String token) {
-        Claims claims = parseClaims(token);
-        String subject = claims.getSubject();
-        String roomId = claims.get("roomId", String.class);
-
-        if (subject == null || subject.isBlank() || roomId == null || roomId.isBlank()) {
-            throw new IllegalArgumentException("Token is missing required player or room identification claims.");
-        }
-
-        String membershipId = resolveMembershipId(claims);
-        if (membershipId == null || membershipId.isBlank()) {
-            throw new IllegalArgumentException("Token is missing required membership identification claim.");
-        }
-
-        return new PlayerPrincipal(subject, roomId, membershipId);
-    }
-
-    /**
-     * Alias for {@link #extractPrincipal(String)}.
-     *
-     * @param token encoded, valid JWT
-     * @return principal containing player, room, and membership identities
-     */
-    public PlayerPrincipal extractPlayerPrincipal(String token) {
-        return extractPrincipal(token);
-    }
-
-    /**
-     * Alias for {@link #extractPrincipal(String)}.
-     *
-     * @param token encoded, valid JWT
-     * @return principal containing player, room, and membership identities
-     */
-    public PlayerPrincipal parseToken(String token) {
-        return extractPrincipal(token);
-    }
-
-    /**
-     * Extracts the membership ID from a valid token.
-     *
-     * @param token encoded, valid JWT
-     * @return membership ID, or an empty string when absent
-     */
-    public String extractMembershipId(String token) {
-        String membershipId = resolveMembershipId(parseClaims(token));
-        return membershipId == null ? "" : membershipId;
-    }
-
-    /**
-     * Extracts the player name (subject) from a valid token.
-     *
-     * @param token encoded, valid JWT
-     * @return token subject, or an empty string when the subject is absent
-     */
-    public String extractPlayerName(String token) {
-        String subject = parseClaims(token).getSubject();
-        return subject == null ? "" : subject;
     }
 
     private Claims parseClaims(String token) {

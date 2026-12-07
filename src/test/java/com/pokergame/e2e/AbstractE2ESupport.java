@@ -486,7 +486,7 @@ public abstract class AbstractE2ESupport {
                 feedback.add(reply);
             }
         });
-        stomp.awaitUserBrokerSubscription(jwtService.extractPrincipal(token).getName(), PRIVATE_QUEUE);
+        stomp.awaitUserBrokerSubscription(jwtService.parseValidPrincipal(token).orElseThrow().getName(), PRIVATE_QUEUE);
         return feedback;
     }
 

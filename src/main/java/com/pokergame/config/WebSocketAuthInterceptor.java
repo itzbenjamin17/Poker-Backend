@@ -188,18 +188,16 @@ public class WebSocketAuthInterceptor implements ChannelInterceptor {
 
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
             String token = authHeader.substring(7);
-
-            if (jwtService.isTokenValid(token)) {
-                PlayerPrincipal principal = jwtService.extractPrincipal(token);
-                validateMembership(principal);
-                accessor.setUser(principal);
-                MDC.put(MdcKeys.ROOM_ID, principal.roomId());
-                MDC.put(MdcKeys.PLAYER_NAME, principal.playerName());
-                logger.debug("WebSocket authenticated for player: {}", principal.playerName());
-            } else {
+            PlayerPrincipal principal = jwtService.parseValidPrincipal(token).orElseThrow(() -> {
                 logger.warn("Invalid JWT token in WebSocket CONNECT");
-                throw new MessagingException("Invalid WebSocket authorization token");
-            }
+                return new MessagingException("Invalid WebSocket authorization token");
+            });
+
+            validateMembership(principal);
+            accessor.setUser(principal);
+            MDC.put(MdcKeys.ROOM_ID, principal.roomId());
+            MDC.put(MdcKeys.PLAYER_NAME, principal.playerName());
+            logger.debug("WebSocket authenticated for player: {}", principal.playerName());
         } else {
             logger.warn("No Authorization header in WebSocket CONNECT");
             throw new MessagingException("Missing WebSocket authorization token");

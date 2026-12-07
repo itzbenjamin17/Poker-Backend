@@ -5,12 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.pokergame.testutil.MutableClock;
-import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.MalformedJwtException;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
-import io.jsonwebtoken.security.SignatureException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -38,6 +35,7 @@ class JwtServiceTest {
     private static final long INITIAL_EPOCH_MS = 1_700_000_000_000L;
     private static final Clock FIXED_CLOCK = Clock.fixed(Instant.ofEpochMilli(INITIAL_EPOCH_MS), ZoneOffset.UTC);
     private static final String TEST_ROOM = "test-room";
+    private static final String TEST_MEMBERSHIP_ID = "mem-1";
 
     private final JwtService jwtService = new JwtService(TEST_SECRET, DEFAULT_EXPIRATION_MILLIS, FIXED_CLOCK);
 
@@ -48,17 +46,18 @@ class JwtServiceTest {
         @Test
         @DisplayName("should generate a non-empty valid token for a valid player name")
         void givenValidPlayerName_whenGenerateToken_thenReturnSignedToken() {
-            String token = jwtService.generateToken("TestPlayer", TEST_ROOM);
+            String token = jwtService.generateToken("TestPlayer", TEST_ROOM, TEST_MEMBERSHIP_ID);
 
             assertThat(token).isNotBlank();
-            assertThat(jwtService.isTokenValid(token)).isTrue();
+            assertThat(jwtService.parseValidPrincipal(token))
+                    .contains(new PlayerPrincipal("TestPlayer", TEST_ROOM, TEST_MEMBERSHIP_ID));
         }
 
         @Test
         @DisplayName("should generate different tokens for different players")
         void givenDifferentPlayers_whenGenerateToken_thenReturnDifferentTokens() {
-            String firstToken = jwtService.generateToken("Player1", TEST_ROOM);
-            String secondToken = jwtService.generateToken("Player2", TEST_ROOM);
+            String firstToken = jwtService.generateToken("Player1", TEST_ROOM, TEST_MEMBERSHIP_ID);
+            String secondToken = jwtService.generateToken("Player2", TEST_ROOM, TEST_MEMBERSHIP_ID);
 
             assertThat(firstToken).isNotEqualTo(secondToken);
         }
@@ -66,10 +65,13 @@ class JwtServiceTest {
         @ParameterizedTest(name = "should preserve player name \"{0}\"")
         @MethodSource("com.pokergame.security.JwtServiceTest#specialPlayerNames")
         void givenSpecialOrLongPlayerNames_whenGenerateToken_thenPlayerNameCanBeExtracted(String playerName) {
-            String token = jwtService.generateToken(playerName, TEST_ROOM);
+            String token = jwtService.generateToken(playerName, TEST_ROOM, TEST_MEMBERSHIP_ID);
 
-            assertThat(jwtService.isTokenValid(token)).isTrue();
-            assertThat(jwtService.extractPlayerName(token)).isEqualTo(playerName);
+            assertThat(jwtService.parseValidPrincipal(token))
+                    .isPresent()
+                    .get()
+                    .extracting(PlayerPrincipal::playerName)
+                    .isEqualTo(playerName);
         }
 
         @ParameterizedTest
@@ -84,30 +86,24 @@ class JwtServiceTest {
                     .signWith(TEST_SIGNING_KEY)
                     .compact();
 
-            assertThat(jwtService.isTokenValid(token)).isFalse();
-            assertThatThrownBy(() -> jwtService.extractPrincipal(token))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessage("Token is missing required player or room identification claims.");
+            assertThat(jwtService.parseValidPrincipal(token)).isEmpty();
         }
 
         @Test
         @DisplayName("should reject a token with missing roomId claim")
-        void givenMissingRoomId_whenValidate_thenReturnFalse() {
+        void givenMissingRoomId_whenValidate_thenReturnEmpty() {
             String token = Jwts.builder()
                     .subject("TestPlayer")
                     .claim("membershipId", "mem-1")
                     .signWith(TEST_SIGNING_KEY)
                     .compact();
 
-            assertThat(jwtService.isTokenValid(token)).isFalse();
-            assertThatThrownBy(() -> jwtService.extractPrincipal(token))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessage("Token is missing required player or room identification claims.");
+            assertThat(jwtService.parseValidPrincipal(token)).isEmpty();
         }
 
         @Test
         @DisplayName("should reject a token with blank roomId claim")
-        void givenBlankRoomId_whenValidate_thenReturnFalse() {
+        void givenBlankRoomId_whenValidate_thenReturnEmpty() {
             String token = Jwts.builder()
                     .subject("TestPlayer")
                     .claim("roomId", "   ")
@@ -115,10 +111,7 @@ class JwtServiceTest {
                     .signWith(TEST_SIGNING_KEY)
                     .compact();
 
-            assertThat(jwtService.isTokenValid(token)).isFalse();
-            assertThatThrownBy(() -> jwtService.extractPrincipal(token))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessage("Token is missing required player or room identification claims.");
+            assertThat(jwtService.parseValidPrincipal(token)).isEmpty();
         }
 
         @Test
@@ -128,7 +121,8 @@ class JwtServiceTest {
             String token = jwtService.generateToken("TestPlayer", TEST_ROOM, membershipId);
 
             assertThat(token).isNotBlank();
-            assertThat(jwtService.isTokenValid(token)).isTrue();
+            assertThat(jwtService.parseValidPrincipal(token))
+                    .contains(new PlayerPrincipal("TestPlayer", TEST_ROOM, membershipId));
 
             var claims = Jwts.parser()
                     .verifyWith(TEST_SIGNING_KEY)
@@ -172,16 +166,18 @@ class JwtServiceTest {
     class TokenValidation {
 
         @Test
-        @DisplayName("should report valid tokens as valid")
-        void givenFreshToken_whenValidate_thenReturnTrue() {
-            String token = jwtService.generateToken("TestPlayer", TEST_ROOM);
+        @DisplayName("should accept and parse valid tokens")
+        void givenFreshToken_whenParseValidPrincipal_thenReturnPrincipal() {
+            String token = jwtService.generateToken("TestPlayer", TEST_ROOM, TEST_MEMBERSHIP_ID);
 
-            assertThat(jwtService.isTokenValid(token)).isTrue();
+            assertThat(jwtService.parseValidPrincipal(token))
+                    .contains(new PlayerPrincipal("TestPlayer", TEST_ROOM, TEST_MEMBERSHIP_ID));
         }
 
-        @ParameterizedTest(name = "should reject malformed token \"{0}\"")
+        @ParameterizedTest(name = "should reject malformed or blank token \"{0}\"")
         @NullAndEmptySource
         @ValueSource(strings = {
+                "   ",
                 "invalid.token.string",
                 "not.a.jwt",
                 ".",
@@ -189,44 +185,44 @@ class JwtServiceTest {
                 "...",
                 "malformed"
         })
-        void givenMalformedToken_whenValidate_thenReturnFalse(String malformedToken) {
-            assertThat(jwtService.isTokenValid(malformedToken)).isFalse();
+        void givenMalformedToken_whenParseValidPrincipal_thenReturnEmpty(String malformedToken) {
+            assertThat(jwtService.parseValidPrincipal(malformedToken)).isEmpty();
         }
 
         @Test
         @DisplayName("should reject a tampered token")
-        void givenTamperedToken_whenValidate_thenReturnFalse() {
-            String token = jwtService.generateToken("TestPlayer", TEST_ROOM);
+        void givenTamperedToken_whenParseValidPrincipal_thenReturnEmpty() {
+            String token = jwtService.generateToken("TestPlayer", TEST_ROOM, TEST_MEMBERSHIP_ID);
             String tamperedToken = token.substring(0, token.length() - 5) + "XXXXX";
 
-            assertThat(jwtService.isTokenValid(tamperedToken)).isFalse();
+            assertThat(jwtService.parseValidPrincipal(tamperedToken)).isEmpty();
         }
 
         @Test
         @DisplayName("should reject a token signed with a different secret")
-        void givenTokenSignedWithDifferentSecret_whenValidate_thenReturnFalse() {
+        void givenTokenSignedWithDifferentSecret_whenParseValidPrincipal_thenReturnEmpty() {
             JwtService otherService = new JwtService(
                     "YW5vdGhlci1kaWZmZXJlbnQtc2VjcmV0LWtleS10aGF0LWlzLWRlZmluaXRlbHktbG9uZy1lbm91Z2gtZm9yLWhtYWMtc2hhLTUxMg==",
                     DEFAULT_EXPIRATION_MILLIS,
                     FIXED_CLOCK);
 
-            String token = otherService.generateToken("TestPlayer", TEST_ROOM);
+            String token = otherService.generateToken("TestPlayer", TEST_ROOM, TEST_MEMBERSHIP_ID);
 
-            assertThat(jwtService.isTokenValid(token)).isFalse();
+            assertThat(jwtService.parseValidPrincipal(token)).isEmpty();
         }
 
         @Test
         @DisplayName("should accept token before expiry and reject after advancing MutableClock past expiry")
-        void givenExpiredToken_whenValidate_thenReturnFalse() {
+        void givenExpiredToken_whenParseValidPrincipal_thenReturnEmpty() {
             MutableClock clock = new MutableClock(INITIAL_EPOCH_MS);
             JwtService timedService = new JwtService(TEST_SECRET, 5_000L, clock);
-            String token = timedService.generateToken("TestPlayer", TEST_ROOM);
+            String token = timedService.generateToken("TestPlayer", TEST_ROOM, TEST_MEMBERSHIP_ID);
 
             clock.advanceByMillis(4_000L);
-            assertThat(timedService.isTokenValid(token)).isTrue();
+            assertThat(timedService.parseValidPrincipal(token)).isPresent();
 
             clock.advanceByMillis(2_000L);
-            assertThat(timedService.isTokenValid(token)).isFalse();
+            assertThat(timedService.parseValidPrincipal(token)).isEmpty();
         }
     }
 
@@ -236,74 +232,37 @@ class JwtServiceTest {
 
         @ParameterizedTest(name = "should extract player name \"{0}\"")
         @ValueSource(strings = {"Player1", "Player2", "Alice", "Bob", "Admin"})
-        void givenValidToken_whenExtractPlayerName_thenReturnSubject(String playerName) {
-            String token = jwtService.generateToken(playerName, TEST_ROOM);
+        void givenValidToken_whenParseValidPrincipal_thenReturnMatchingPlayerName(String playerName) {
+            String token = jwtService.generateToken(playerName, TEST_ROOM, TEST_MEMBERSHIP_ID);
 
-            assertThat(jwtService.extractPlayerName(token)).isEqualTo(playerName);
-        }
-
-        @Test
-        @DisplayName("should return empty string from extractPlayerName when subject claim is absent")
-        void givenTokenWithoutSubject_whenExtractPlayerName_thenReturnEmptyString() {
-            String token = Jwts.builder()
-                    .claim("roomId", TEST_ROOM)
-                    .claim("membershipId", "mem-1")
-                    .signWith(TEST_SIGNING_KEY)
-                    .compact();
-
-            assertThat(jwtService.extractPlayerName(token)).isEmpty();
+            assertThat(jwtService.parseValidPrincipal(token))
+                    .isPresent()
+                    .get()
+                    .extracting(PlayerPrincipal::playerName)
+                    .isEqualTo(playerName);
         }
 
         @Test
         @DisplayName("should extract full principal including room ID and non-blank membership ID")
-        void givenValidToken_whenExtractPrincipal_thenReturnPlayerPrincipal() {
+        void givenValidToken_whenParseValidPrincipal_thenReturnPlayerPrincipal() {
             String playerName = "Alice";
-            String token = jwtService.generateToken(playerName, TEST_ROOM);
+            String token = jwtService.generateToken(playerName, TEST_ROOM, TEST_MEMBERSHIP_ID);
 
-            PlayerPrincipal principal = jwtService.extractPrincipal(token);
+            PlayerPrincipal principal = jwtService.parseValidPrincipal(token).orElseThrow();
 
             assertThat(principal.playerName()).isEqualTo(playerName);
             assertThat(principal.roomId()).isEqualTo(TEST_ROOM);
-            assertThat(principal.membershipId()).isNotBlank();
-            assertThat(principal.getName()).isEqualTo(playerName + ":" + TEST_ROOM + ":" + principal.membershipId());
-        }
-
-        @Test
-        @DisplayName("should throw MalformedJwtException when extracting from a malformed token")
-        void givenInvalidToken_whenExtractPlayerName_thenThrowMalformedJwtException() {
-            assertThatThrownBy(() -> jwtService.extractPlayerName("invalid.token.string"))
-                    .isInstanceOf(MalformedJwtException.class);
-        }
-
-        @Test
-        @DisplayName("should throw ExpiredJwtException when the token has expired")
-        void givenExpiredToken_whenExtractPlayerName_thenThrowExpiredJwtException() {
-            MutableClock clock = new MutableClock(INITIAL_EPOCH_MS);
-            JwtService timedService = new JwtService(TEST_SECRET, 5_000L, clock);
-            String token = timedService.generateToken("TestPlayer", TEST_ROOM);
-
-            clock.advanceByMillis(6_000L);
-            assertThatThrownBy(() -> timedService.extractPlayerName(token))
-                    .isInstanceOf(ExpiredJwtException.class);
-        }
-
-        @Test
-        @DisplayName("should throw SignatureException when the token has been tampered with")
-        void givenTamperedToken_whenExtractPlayerName_thenThrowSignatureException() {
-            String token = jwtService.generateToken("TestPlayer", TEST_ROOM);
-            String tamperedToken = token.substring(0, token.length() - 5) + "XXXXX";
-
-            assertThatThrownBy(() -> jwtService.extractPlayerName(tamperedToken))
-                    .isInstanceOf(SignatureException.class);
+            assertThat(principal.membershipId()).isEqualTo(TEST_MEMBERSHIP_ID);
+            assertThat(principal.getName()).isEqualTo(playerName + ":" + TEST_ROOM + ":" + TEST_MEMBERSHIP_ID);
         }
 
         @Test
         @DisplayName("should extract principal recovering exact membership ID")
-        void givenTokenWithMembershipId_whenExtractPrincipal_thenReturnPrincipalWithMembershipId() {
+        void givenTokenWithMembershipId_whenParseValidPrincipal_thenReturnPrincipalWithMembershipId() {
             String membershipId = "session-nonce-789";
             String token = jwtService.generateToken("Alice", TEST_ROOM, membershipId);
 
-            PlayerPrincipal principal = jwtService.extractPrincipal(token);
+            PlayerPrincipal principal = jwtService.parseValidPrincipal(token).orElseThrow();
 
             assertThat(principal.playerName()).isEqualTo("Alice");
             assertThat(principal.roomId()).isEqualTo(TEST_ROOM);
@@ -313,12 +272,12 @@ class JwtServiceTest {
 
         @Test
         @DisplayName("should produce distinct principals for distinct membership IDs")
-        void givenDifferentMembershipIds_whenExtractPrincipal_thenReturnDistinctPrincipals() {
+        void givenDifferentMembershipIds_whenParseValidPrincipal_thenReturnDistinctPrincipals() {
             String tokenA = jwtService.generateToken("Alice", TEST_ROOM, "session-1");
             String tokenB = jwtService.generateToken("Alice", TEST_ROOM, "session-2");
 
-            PlayerPrincipal principalA = jwtService.extractPrincipal(tokenA);
-            PlayerPrincipal principalB = jwtService.extractPrincipal(tokenB);
+            PlayerPrincipal principalA = jwtService.parseValidPrincipal(tokenA).orElseThrow();
+            PlayerPrincipal principalB = jwtService.parseValidPrincipal(tokenB).orElseThrow();
 
             assertThat(principalA).isNotEqualTo(principalB);
             assertThat(principalA.membershipId()).isEqualTo("session-1");
@@ -326,18 +285,29 @@ class JwtServiceTest {
         }
 
         @Test
-        @DisplayName("should reject principal extraction when token lacks membership claim")
-        void givenTokenWithoutMembershipId_whenExtractPrincipal_thenReject() {
+        @DisplayName("should return empty when token lacks membership claim")
+        void givenTokenWithoutMembershipId_whenParseValidPrincipal_thenReturnEmpty() {
             String token = jwtService.generateToken("Alice", TEST_ROOM, null);
-            assertThat(jwtService.isTokenValid(token)).isFalse();
-            assertThatThrownBy(() -> jwtService.extractPrincipal(token))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessage("Token is missing required membership identification claim.");
+
+            assertThat(jwtService.parseValidPrincipal(token)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("should return empty when token has blank membership claim")
+        void givenTokenWithBlankMembershipId_whenParseValidPrincipal_thenReturnEmpty() {
+            String token = Jwts.builder()
+                    .subject("Alice")
+                    .claim("roomId", TEST_ROOM)
+                    .claim("membershipId", "   ")
+                    .signWith(TEST_SIGNING_KEY)
+                    .compact();
+
+            assertThat(jwtService.parseValidPrincipal(token)).isEmpty();
         }
 
         @Test
         @DisplayName("should extract membership ID when token uses legacy mid claim key")
-        void givenTokenWithMidClaim_whenExtractPrincipal_thenExtractMidAsMembershipId() {
+        void givenTokenWithMidClaim_whenParseValidPrincipal_thenExtractMidAsMembershipId() {
             String token = Jwts.builder()
                     .subject("Alice")
                     .claim("roomId", TEST_ROOM)
@@ -345,14 +315,14 @@ class JwtServiceTest {
                     .signWith(TEST_SIGNING_KEY)
                     .compact();
 
-            PlayerPrincipal principal = jwtService.extractPrincipal(token);
+            PlayerPrincipal principal = jwtService.parseValidPrincipal(token).orElseThrow();
 
             assertThat(principal.membershipId()).isEqualTo("legacy-mid-123");
         }
 
         @Test
         @DisplayName("should prefer membershipId over legacy mid claim when both are present")
-        void givenTokenWithBothMembershipIdAndMid_whenExtractPrincipal_thenPreferMembershipId() {
+        void givenTokenWithBothMembershipIdAndMid_whenParseValidPrincipal_thenPreferMembershipId() {
             String token = Jwts.builder()
                     .subject("Alice")
                     .claim("roomId", TEST_ROOM)
@@ -361,37 +331,11 @@ class JwtServiceTest {
                     .signWith(TEST_SIGNING_KEY)
                     .compact();
 
-            assertThat(jwtService.extractMembershipId(token)).isEqualTo("primary-mem-id");
-            assertThat(jwtService.extractPrincipal(token).membershipId()).isEqualTo("primary-mem-id");
-        }
-
-        @Test
-        @DisplayName("should extract membershipId directly via extractMembershipId")
-        void givenTokenWithMembershipId_whenExtractMembershipId_thenReturnMembershipId() {
-            String token = jwtService.generateToken("Alice", TEST_ROOM, "direct-mem-id");
-
-            assertThat(jwtService.extractMembershipId(token)).isEqualTo("direct-mem-id");
-        }
-
-        @Test
-        @DisplayName("should return empty string from extractMembershipId when claim absent")
-        void givenTokenWithoutMembershipId_whenExtractMembershipId_thenReturnEmptyString() {
-            String token = jwtService.generateToken("Alice", TEST_ROOM, null);
-
-            assertThat(jwtService.extractMembershipId(token)).isEmpty();
-        }
-
-        @Test
-        @DisplayName("should return identical principal via extractPlayerPrincipal and parseToken aliases")
-        void givenToken_whenExtractPlayerPrincipalOrParseToken_thenReturnIdenticalPrincipal() {
-            String token = jwtService.generateToken("Alice", TEST_ROOM, "alias-mem-id");
-
-            PlayerPrincipal principal1 = jwtService.extractPrincipal(token);
-            PlayerPrincipal principal2 = jwtService.extractPlayerPrincipal(token);
-            PlayerPrincipal principal3 = jwtService.parseToken(token);
-
-            assertThat(principal1).isEqualTo(principal2);
-            assertThat(principal1).isEqualTo(principal3);
+            assertThat(jwtService.parseValidPrincipal(token))
+                    .isPresent()
+                    .get()
+                    .extracting(PlayerPrincipal::membershipId)
+                    .isEqualTo("primary-mem-id");
         }
     }
 

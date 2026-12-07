@@ -1,7 +1,6 @@
 package com.pokergame.security;
 
 import com.pokergame.exception.UnauthorisedActionException;
-
 import java.security.Principal;
 
 /**
@@ -56,18 +55,6 @@ public record PlayerPrincipal(String playerName, String roomId, String membershi
         if (this.roomId == null || !this.roomId.equals(expectedRoomId)) {
             throw new UnauthorisedActionException(rejectionMessage);
         }
-    }
-
-    public String getPlayerName() {
-        return playerName;
-    }
-
-    public String getRoomId() {
-        return roomId;
-    }
-
-    public String getMembershipId() {
-        return membershipId;
     }
 
     /**

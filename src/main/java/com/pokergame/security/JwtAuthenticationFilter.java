@@ -63,10 +63,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
             String token = authHeader.substring(7);
+            PlayerPrincipal principal = jwtService.parseValidPrincipal(token).orElse(null);
 
-            if (jwtService.isTokenValid(token)) {
-                PlayerPrincipal principal = jwtService.extractPrincipal(token);
-
+            if (principal != null) {
                 // Create the pre-authenticated token
                 PreAuthenticatedAuthenticationToken authentication = new PreAuthenticatedAuthenticationToken(
                         principal, token, Collections.emptyList());

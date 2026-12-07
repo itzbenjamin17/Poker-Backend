@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import com.pokergame.util.MdcKeys;
 import jakarta.servlet.FilterChain;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -89,8 +90,7 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         PlayerPrincipal principal = new PlayerPrincipal("Alice", "room-123", "mem-1");
-        when(jwtService.isTokenValid("valid-token")).thenReturn(true);
-        when(jwtService.extractPrincipal("valid-token")).thenReturn(principal);
+        when(jwtService.parseValidPrincipal("valid-token")).thenReturn(Optional.of(principal));
 
         AtomicReference<String> observedRoomId = new AtomicReference<>();
         AtomicReference<String> observedPlayerName = new AtomicReference<>();
@@ -117,8 +117,7 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         PlayerPrincipal principal = new PlayerPrincipal("Alice", "room-123", "mem-1");
-        when(jwtService.isTokenValid("valid-token")).thenReturn(true);
-        when(jwtService.extractPrincipal("valid-token")).thenReturn(principal);
+        when(jwtService.parseValidPrincipal("valid-token")).thenReturn(Optional.of(principal));
 
         RuntimeException failure = new IllegalStateException("downstream failure");
         FilterChain failingChain = (req, res) -> {
@@ -144,7 +143,7 @@ class JwtAuthenticationFilterTest {
         MockFilterChain filterChain = new MockFilterChain();
 
         String token = authHeader.substring(7);
-        when(jwtService.isTokenValid(token)).thenReturn(false);
+        when(jwtService.parseValidPrincipal(token)).thenReturn(Optional.empty());
 
         filter.doFilterInternal(request, response, filterChain);
 

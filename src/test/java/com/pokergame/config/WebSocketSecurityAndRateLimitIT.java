@@ -264,7 +264,8 @@ class WebSocketSecurityAndRateLimitIT {
 
         private String subscribePrivate(StompSession session, String token, BlockingQueue<PrivateProjection> frames) {
             stomp.subscribe(session, PRIVATE_QUEUE, PrivateProjection.class, frames::add);
-            return stomp.awaitUserBrokerSubscription(jwtService.extractPrincipal(token).getName(), PRIVATE_QUEUE);
+            return stomp.awaitUserBrokerSubscription(
+                    jwtService.parseValidPrincipal(token).orElseThrow().getName(), PRIVATE_QUEUE);
         }
 
         private void assertPrivateDispatches(
@@ -444,7 +445,8 @@ class WebSocketSecurityAndRateLimitIT {
 
             JsonNode beforeState = readGameState(gameId, host.token());
             String currentPlayer = beforeState.path("currentPlayerName").asString();
-            String validActingToken = jwtService.extractPlayerName(host.token()).equals(currentPlayer)
+            String validActingToken = jwtService.parseValidPrincipal(host.token()).orElseThrow().playerName()
+                    .equals(currentPlayer)
                     ? host.token()
                     : guestToken;
             String staleToken = jwtService.generateToken(currentPlayer, gameId, "forged-stale-membership");
@@ -507,7 +509,8 @@ class WebSocketSecurityAndRateLimitIT {
 
             CompletableFuture<PlayerFeedbackResponse> session2Reply = new CompletableFuture<>();
             stomp.subscribe(session2, PRIVATE_QUEUE, PlayerFeedbackResponse.class, session2Reply::complete);
-            stomp.awaitUserBrokerSubscription(jwtService.extractPrincipal(alice2.token()).getName(), PRIVATE_QUEUE);
+            stomp.awaitUserBrokerSubscription(
+                    jwtService.parseValidPrincipal(alice2.token()).orElseThrow().getName(), PRIVATE_QUEUE);
 
             for (int i = 0; i < 6; i++) {
                 try {

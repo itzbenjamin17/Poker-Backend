@@ -149,14 +149,14 @@ class HttpSecurityIT {
             TokenResponse created = createRoom(roomName, "NewPlayer", 6);
             assertThat(created.roomId()).isNotBlank();
             assertThat(created.playerName()).isEqualTo("NewPlayer");
-            PlayerPrincipal createdPrincipal = jwtService.extractPrincipal(created.token());
+            PlayerPrincipal createdPrincipal = jwtService.parseValidPrincipal(created.token()).orElseThrow();
             assertThat(createdPrincipal.playerName()).isEqualTo("NewPlayer");
             assertThat(createdPrincipal.roomId()).isEqualTo(created.roomId());
 
             TokenResponse joined = joinRoom(roomName, "JoiningPlayer");
             assertThat(joined.roomId()).isEqualTo(created.roomId());
             assertThat(joined.playerName()).isEqualTo("JoiningPlayer");
-            PlayerPrincipal joinedPrincipal = jwtService.extractPrincipal(joined.token());
+            PlayerPrincipal joinedPrincipal = jwtService.parseValidPrincipal(joined.token()).orElseThrow();
             assertThat(joinedPrincipal.playerName()).isEqualTo("JoiningPlayer");
             assertThat(joinedPrincipal.roomId()).isEqualTo(created.roomId());
             assertThat(joinedPrincipal.membershipId()).isNotEqualTo(createdPrincipal.membershipId());
@@ -335,13 +335,13 @@ class HttpSecurityIT {
             String spoofedName = "Alice:anything";
             TokenResponse colonData = createRoom(uniqueName("ColonRoom"), spoofedName, 6);
             assertThat(colonData.playerName()).isEqualTo(spoofedName);
-            PlayerPrincipal colonPrincipal = jwtService.extractPrincipal(colonData.token());
+            PlayerPrincipal colonPrincipal = jwtService.parseValidPrincipal(colonData.token()).orElseThrow();
             assertThat(colonPrincipal.playerName()).isEqualTo(spoofedName);
             assertThat(colonPrincipal.roomId()).isEqualTo(colonData.roomId());
 
             TokenResponse spaceData = createRoom(uniqueName("SpaceRoom"), "  Bob  ", 6);
             assertThat(spaceData.playerName()).isEqualTo("Bob");
-            PlayerPrincipal spacePrincipal = jwtService.extractPrincipal(spaceData.token());
+            PlayerPrincipal spacePrincipal = jwtService.parseValidPrincipal(spaceData.token()).orElseThrow();
             assertThat(spacePrincipal.playerName()).isEqualTo("Bob");
         }
 
