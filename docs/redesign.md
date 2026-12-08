@@ -591,9 +591,17 @@ Run Maven checks as described in `AGENTS.md` (logs in `.scratch/`).
   - Done when the full `.\mvnw.cmd verify` passes, including the referee, and every tokens, security, rate-limit and payload-cap checklist line is ticked. **Gate 8b.**
 - [ ] **9. Finish**
   - Full `.\mvnw.cmd verify` passes, and every checklist line is ticked or marked redundant.
-  - Update `docs/ai/PROJECT.md`, `GLOSSARY.md` (Room runtime, Command, Outcome, Domain event, Scheduled event, Timers, Views), `AGENTS.md`, `CODING_STANDARDS.md` and `README.md`.
-  - In ADRs 0002, 0003, 0004, 0006 and 0007, update class names that no longer exist; their decisions stand. `RoomService` needs a separate check: the name still exists but now means a different class, so a search for missing names will not find it. Rewrite every ADR mention of `RoomService` (ADR-0002 and ADR-0003 today) to describe the new `RoomService`, or name the class that now does that job. ADR-0001 was already marked in step 6, with ADR-0008. Leave ADR-0005 as it is: it is already superseded by ADR-0007.
-  - Add ADR-0008 to the ADR list in `docs/agents/domain.md`.
+  - **Bring every document up to date with the new code, not only class names.** Read each Markdown file outside `src/` line by line against the new code: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODING_STANDARDS.md`, `GLOSSARY.md`, `README.md`, `docs/ai/PROJECT.md`, every ADR, and every file in `docs/agents/`. Fix everything that is no longer true:
+    - architecture, module and package descriptions, and diagrams;
+    - class, method, package and file names, and links;
+    - descriptions of behaviour, startup, persistence, health, timers, locking and messaging;
+    - configuration keys, environment variables and commands;
+    - test rules, tiers and examples;
+    - anything describing old mechanisms (`@DurableMutation`, the aspect, snapshots, rollback, `MEMORY_ONLY`, readiness events, scattered timer services).
+  - Names that still exist but now mean something different need the same care, because a search for missing names will not find them: `RoomService`, `Room`, `Game`, `Player`, and any other kept name whose class changed.
+  - In `GLOSSARY.md`, add the new terms (Command, Outcome, Domain event, Scheduled event, Timers, Views, and the rest the new code uses), and rewrite or remove every entry for something that changed or no longer exists.
+  - The ADRs' decisions stand; bring their descriptions of the code up to date. Two exceptions, because an ADR is a record of a decision: ADR-0001's replaced parts were marked in step 6 with ADR-0008, not rewritten, and ADR-0005 stays as it is, already superseded by ADR-0007. Add ADR-0008 to the ADR list in `docs/agents/domain.md`.
+  - Done when a search of those files finds no deleted class, package, annotation or property name, and the owner has read every changed document at gate 9.
   - Run `../frontend-poker`'s end-to-end tests against the server started with `.\mvnw.cmd spring-boot:test-run "-Dspring-boot.run.profiles=test,frontend-e2e"`. The `frontend-e2e` profile only works together with `test`.
   - Remove the temporary "redesign branch" pointer from `AGENTS.md`.
   - Delete `docs/behaviours.md` and this file.
