@@ -155,6 +155,18 @@ final class PlayerClient {
     }
 
     /**
+     * Subscribes to {@code /user/queue/private} with a receipt without reading an HTTP snapshot.
+     *
+     * @return this client for chaining
+     */
+    PlayerClient subscribePrivateWithoutSnapshot() {
+        PokerTestClient.StompConnection conn = requireConnection();
+        int seq = subscriptionCounter.incrementAndGet();
+        conn.subscribeAndAwaitReceipt("sub-private-" + seq, PokerTestClient.PRIVATE_QUEUE, "rcpt-private-" + seq);
+        return this;
+    }
+
+    /**
      * Reconnects over STOMP, resubscribes to {@code /game/{roomId}} with a receipt, and fetches
      * the HTTP snapshot once, merging by {@code (handNumber, stateRevision)}.
      *
@@ -192,6 +204,15 @@ final class PlayerClient {
     }
 
     /**
+     * Sends a raw JSON string payload over {@code /app/{gameId}/action}.
+     *
+     * @param rawJson raw UTF-8 JSON payload
+     */
+    void sendRawAction(String rawJson) {
+        requireConnection().sendRawJson("/app/" + roomId() + "/action", rawJson);
+    }
+
+    /**
      * Waits until the latest merged room state satisfies {@code condition}.
      *
      * @param condition predicate applied to the latest room state
@@ -209,6 +230,16 @@ final class PlayerClient {
      */
     JsonNode awaitPublicState(Predicate<JsonNode> condition) {
         return awaitState(this::publicState, condition);
+    }
+
+    /**
+     * Waits until the latest private player state satisfies {@code condition}.
+     *
+     * @param condition predicate applied to the latest private state
+     * @return the matching private state JSON
+     */
+    JsonNode awaitPrivateState(Predicate<JsonNode> condition) {
+        return awaitState(this::privateState, condition);
     }
 
     /**
@@ -281,6 +312,73 @@ final class PlayerClient {
 
     List<JsonNode> feedback() {
         return List.copyOf(privateFeedback);
+    }
+
+    /**
+     * Marks this player's STOMP session so intentional {@code ERROR} frames do not fail teardown.
+     *
+     * @return this client for chaining
+     */
+    PlayerClient allowExpectedStompError() {
+        requireConnection().allowExpectedError();
+        return this;
+    }
+
+    /**
+     * Sends a raw STOMP {@code SUBSCRIBE} frame with optional receipt without waiting for confirmation.
+     *
+     * @param subscriptionId STOMP subscription {@code id} header
+     * @param destination    target STOMP destination
+     * @param receiptId      optional {@code receipt} header value
+     */
+    void sendSubscribe(String subscriptionId, String destination, String receiptId) {
+        requireConnection().subscribe(subscriptionId, destination, receiptId);
+    }
+
+    /**
+     * Sends a raw empty-payload STOMP {@code SEND} frame to {@code destination}.
+     *
+     * @param destination target STOMP destination
+     */
+    void sendRawFrame(String destination) {
+        requireConnection().send(destination);
+    }
+
+    /**
+     * Waits until this player's STOMP session receives an {@code ERROR} frame and closes, and
+     * returns the {@code ERROR} frame.
+     *
+     * @return first received {@code ERROR} frame
+     */
+    PokerTestClient.StompFrame awaitClosedWithError() {
+        return requireConnection().awaitClosedWithError();
+    }
+
+    /**
+     * Returns all {@code RECEIPT} frames received on this player's STOMP session.
+     *
+     * @return received receipt frames
+     */
+    List<PokerTestClient.StompFrame> receipts() {
+        return requireConnection().framesOf(StompCommand.RECEIPT);
+    }
+
+    /**
+     * Returns all {@code ERROR} frames received on this player's STOMP session.
+     *
+     * @return received error frames
+     */
+    List<PokerTestClient.StompFrame> stompErrors() {
+        return requireConnection().framesOf(StompCommand.ERROR);
+    }
+
+    /**
+     * Reports whether this player's STOMP session has closed.
+     *
+     * @return {@code true} when closed
+     */
+    boolean isStompClosed() {
+        return requireConnection().isClosed();
     }
 
     private PlayerClient subscribeLatest(

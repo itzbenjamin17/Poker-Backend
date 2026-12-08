@@ -83,7 +83,20 @@ public abstract class AbstractE2ESupport {
      * @return player client bound to the host's token
      */
     protected PlayerClient createPlayer(String roomName, String hostName, int maxPlayers) {
-        JsonNode response = client.createRoom(roomName, hostName, maxPlayers);
+        return createPlayer(roomName, hostName, maxPlayers, null);
+    }
+
+    /**
+     * Creates a room through {@code POST /api/room/create} with an optional password and wraps the host token in a {@link PlayerClient}.
+     *
+     * @param roomName   unique room name
+     * @param hostName   host player name
+     * @param maxPlayers seat count
+     * @param password   optional room password, or {@code null}
+     * @return player client bound to the host's token
+     */
+    protected PlayerClient createPlayer(String roomName, String hostName, int maxPlayers, String password) {
+        JsonNode response = client.createRoom(roomName, hostName, maxPlayers, password);
         return new PlayerClient(client, response.path("token").asString(), DEFAULT_TIMEOUT);
     }
 
@@ -95,7 +108,19 @@ public abstract class AbstractE2ESupport {
      * @return player client bound to the joiner's token
      */
     protected PlayerClient joinPlayer(String roomName, String playerName) {
-        JsonNode response = client.joinRoom(roomName, playerName);
+        return joinPlayer(roomName, playerName, null);
+    }
+
+    /**
+     * Joins an existing room through {@code POST /api/room/join} with an optional password and wraps the token in a {@link PlayerClient}.
+     *
+     * @param roomName   target room name
+     * @param playerName joining player name
+     * @param password   optional room password, or {@code null}
+     * @return player client bound to the joiner's token
+     */
+    protected PlayerClient joinPlayer(String roomName, String playerName, String password) {
+        JsonNode response = client.joinRoom(roomName, playerName, password);
         return new PlayerClient(client, response.path("token").asString(), DEFAULT_TIMEOUT);
     }
 
@@ -201,5 +226,72 @@ public abstract class AbstractE2ESupport {
             sum += player.path("chips").asInt();
         }
         return sum;
+    }
+
+    /**
+     * Asserts that all fields decoded by the frontend are present with expected JSON types and that
+     * the deck is never exposed in public state.
+     *
+     * @param state public game state JSON
+     */
+    protected static void assertFrontendPublicStateContract(JsonNode state) {
+        assertThat(state.path("maxPlayers").isIntegralNumber()).isTrue();
+        assertThat(state.path("phase").asString()).isNotBlank();
+        assertThat(state.path("pot").isIntegralNumber()).isTrue();
+        assertThat(state.path("pots").isArray()).isTrue();
+        assertThat(state.path("currentBet").isIntegralNumber()).isTrue();
+        assertThat(state.path("players").isArray()).isTrue();
+        assertThat(state.path("communityCards").isArray()).isTrue();
+        assertThat(state.path("handNumber").isIntegralNumber()).isTrue();
+        assertThat(state.path("stateRevision").isIntegralNumber()).isTrue();
+        assertThat(state.path("readyGateState").asString()).isNotBlank();
+        assertThat(state.path("serverTimeEpochMs").isIntegralNumber()).isTrue();
+        assertThat(state.path("isReadyCountdownActive").isBoolean()).isTrue();
+        assertThat(isAbsent(state.path("deck"))).isTrue();
+
+        if (!"SHOWDOWN".equals(state.path("phase").asString())
+                && !state.path("isAutoAdvancing").asBoolean()
+                && isAbsent(state.path("gameEnd"))) {
+            assertThat(state.path("inactivityDeadlineEpochMs").isIntegralNumber()).isTrue();
+            assertThat(state.path("legalActions").isArray()).isTrue();
+            assertThat(state.path("isAutoAdvancing").isBoolean()).isTrue();
+            assertThat(state.path("handSettled").isBoolean()).isTrue();
+            assertThat(state.path("claimWinAvailable").isBoolean()).isTrue();
+        } else {
+            if (!isAbsent(state.path("legalActions"))) {
+                assertThat(state.path("legalActions").isArray()).isTrue();
+            }
+            if (!isAbsent(state.path("isAutoAdvancing"))) {
+                assertThat(state.path("isAutoAdvancing").isBoolean()).isTrue();
+            }
+            if (!isAbsent(state.path("handSettled"))) {
+                assertThat(state.path("handSettled").isBoolean()).isTrue();
+            }
+            if (!isAbsent(state.path("claimWinAvailable"))) {
+                assertThat(state.path("claimWinAvailable").isBoolean()).isTrue();
+            }
+        }
+        if (!isAbsent(state.path("minimumRaiseAmount"))) {
+            assertThat(state.path("minimumRaiseAmount").isIntegralNumber()).isTrue();
+        }
+    }
+
+    /**
+     * Asserts that whenever a betting turn is active, {@code currentPlayerName} refers to an
+     * eligible player who has not folded, is not all-in, is not out, and still holds chips.
+     *
+     * @param state public game state JSON
+     */
+    protected static void assertTurnBelongsToActionablePlayer(JsonNode state) {
+        if ("SHOWDOWN".equals(state.path("phase").asString()) || state.path("isAutoAdvancing").asBoolean()) {
+            return;
+        }
+        String currentName = state.path("currentPlayerName").asString();
+        assertThat(currentName).isNotBlank();
+        JsonNode actor = findPlayer(state, currentName);
+        assertThat(actor.path("hasFolded").asBoolean()).isFalse();
+        assertThat(actor.path("isAllIn").asBoolean()).isFalse();
+        assertThat(actor.path("status").asString()).isNotEqualTo("OUT");
+        assertThat(actor.path("chips").asInt()).isPositive();
     }
 }

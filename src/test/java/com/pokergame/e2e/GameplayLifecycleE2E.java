@@ -5,10 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.http.HttpStatus;
 import tools.jackson.databind.JsonNode;
 
@@ -211,6 +215,145 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
             assertThat(turnState.path("pot").asInt()).isEqualTo(40);
             assertThat(totalChipsAndPot(turnState)).isEqualTo(TOTAL_CHIPS);
         }
+
+        @Test
+        @DisplayName("should play a full hand from PRE_FLOP through SHOWDOWN, enforce privacy, and block premature review")
+        void givenTwoPlayerGame_whenCheckedDownToShowdown_thenPhasesPrivacyAndInvariantsHold() {
+            String roomName = uniqueRoomName("FullShowdownRoom");
+            PlayerClient host = createPlayer(roomName, "ShowdownHost", 6);
+            String gameId = host.roomId();
+            PlayerClient guest = joinPlayer(roomName, "ShowdownGuest");
+            client.startGame(gameId, host.token());
+
+            host.connect().subscribeGame().subscribePrivate();
+            guest.connect().subscribeGame().subscribePrivate();
+            awaitActive(host, "ShowdownHost", "ShowdownGuest");
+
+            client.getGameReviewRaw(gameId, host.token())
+                    .assertProblem(HttpStatus.CONFLICT, "Game has not finished");
+
+            JsonNode hostPrivate = host.privateState();
+            JsonNode guestPrivate = guest.privateState();
+            assertThat(hostPrivate.path("holeCards")).hasSize(2);
+            assertThat(guestPrivate.path("holeCards")).hasSize(2);
+            Set<String> allHoleCards = new HashSet<>();
+            hostPrivate.path("holeCards").forEach(card -> allHoleCards.add(card.asString()));
+            guestPrivate.path("holeCards").forEach(card -> allHoleCards.add(card.asString()));
+            assertThat(allHoleCards).hasSize(4);
+
+            List<StreetStep> streetSteps = List.of(
+                    new StreetStep("PRE_FLOP", 0, "CALL", false),
+                    new StreetStep("FLOP", 3, "CHECK", false),
+                    new StreetStep("FLOP", 3, "CHECK", false),
+                    new StreetStep("TURN", 4, "CHECK", false),
+                    new StreetStep("TURN", 4, "CHECK", false),
+                    new StreetStep("RIVER", 5, "CHECK", false),
+                    new StreetStep("RIVER", 5, "CHECK", false),
+                    new StreetStep("SHOWDOWN", 5, "CHECK", true));
+            long previousRevision = host.publicState().path("stateRevision").asLong();
+            assertFrontendPublicStateContract(host.publicState());
+            assertTurnBelongsToActionablePlayer(host.publicState());
+
+            for (StreetStep step : streetSteps) {
+                performActionByCurrentPlayer(
+                        host,
+                        step.action(),
+                        0,
+                        host,
+                        guest,
+                        state -> step.phase().equals(state.path("phase").asString())
+                                && state.path("communityCards").size() == step.communityCards()
+                                && (!step.showdown() || state.path("isReadyCountdownActive").asBoolean()));
+
+                JsonNode current = host.publicState();
+                assertFrontendPublicStateContract(current);
+                assertThat(current.path("handNumber").asLong()).isEqualTo(1L);
+                assertThat(current.path("stateRevision").asLong()).isGreaterThan(previousRevision);
+                previousRevision = current.path("stateRevision").asLong();
+                assertThat(totalChipsAndPot(current)).isEqualTo(TOTAL_CHIPS);
+                if (!step.showdown()) {
+                    assertTurnBelongsToActionablePlayer(current);
+                    for (JsonNode player : current.path("players")) {
+                        assertThat(isAbsent(player.path("holeCards"))).isTrue();
+                    }
+                }
+            }
+
+            JsonNode showdown = host.awaitPublicState(state ->
+                    "SHOWDOWN".equals(state.path("phase").asString()) && !state.path("winners").isEmpty());
+            assertThat(showdown.path("communityCards")).hasSize(5);
+            assertThat(showdown.path("winners")).isNotEmpty();
+            for (JsonNode player : showdown.path("players")) {
+                assertThat(player.path("holeCards")).hasSize(2);
+            }
+            assertThat(totalChipsAndPot(showdown)).isEqualTo(TOTAL_CHIPS);
+            assertThat(host.feedback()).isEmpty();
+            assertThat(guest.feedback()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("should auto-advance an all-in runout to five community cards and showdown")
+        void givenTwoPlayerGame_whenBothPlayersGoAllIn_thenRunoutCompletesToShowdown() {
+            String roomName = uniqueRoomName("AllInRunoutRoom");
+            PlayerClient host = createPlayer(roomName, "AllInHost", 2);
+            String gameId = host.roomId();
+            PlayerClient guest = joinPlayer(roomName, "AllInGuest");
+            client.startGame(gameId, host.token());
+
+            host.connect().subscribeGame();
+            guest.connect().subscribeGame();
+            awaitActive(host, "AllInHost", "AllInGuest");
+
+            JsonNode initial = host.publicState();
+            assertThat(initial.path("legalActions"))
+                    .extracting(JsonNode::asString)
+                    .contains("ALL_IN");
+            String firstActor = initial.path("currentPlayerName").asString();
+            long initialRevision = initial.path("stateRevision").asLong();
+
+            performActionByCurrentPlayer(
+                    host,
+                    "ALL_IN",
+                    0,
+                    host,
+                    guest,
+                    state -> !firstActor.equals(state.path("currentPlayerName").asString())
+                            && state.path("stateRevision").asLong() > initialRevision);
+
+            JsonNode afterFirstAllIn = host.publicState();
+            assertThat(afterFirstAllIn.path("legalActions"))
+                    .extracting(JsonNode::asString)
+                    .contains("ALL_IN");
+            long revisionBeforeCall = afterFirstAllIn.path("stateRevision").asLong();
+
+            PlayerClient secondActor = host.name().equals(afterFirstAllIn.path("currentPlayerName").asString())
+                    ? host
+                    : guest;
+            secondActor.sendAction("ALL_IN", 0);
+
+            JsonNode showdown = host.awaitPublicState(state ->
+                    "SHOWDOWN".equals(state.path("phase").asString())
+                            && state.path("communityCards").size() == 5
+                            && !state.path("winners").isEmpty());
+            assertFrontendPublicStateContract(showdown);
+            assertThat(showdown.path("stateRevision").asLong()).isGreaterThan(revisionBeforeCall);
+            assertThat(totalChipsAndPot(showdown)).isEqualTo(TOTAL_CHIPS);
+            for (JsonNode player : showdown.path("players")) {
+                assertThat(player.path("holeCards")).hasSize(2);
+            }
+
+            boolean someoneBusted = findPlayer(showdown, "AllInHost").path("chips").asInt() == 0
+                    || findPlayer(showdown, "AllInGuest").path("chips").asInt() == 0;
+            if (someoneBusted) {
+                JsonNode ended = host.awaitPublicState(state -> !isAbsent(state.path("gameEnd")));
+                assertThat(client.getGameReview(gameId, host.token()).path("gameEnd"))
+                        .isEqualTo(ended.path("gameEnd"));
+            } else {
+                assertThat(showdown.path("winners")).hasSize(2);
+                JsonNode readyGate = host.awaitPublicState(GameplayLifecycleE2E::isReadyGate);
+                assertThat(readyGate.path("isReadyCountdownActive").asBoolean()).isTrue();
+            }
+        }
     }
 
     @Nested
@@ -374,6 +517,158 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
         }
 
         @Test
+        @DisplayName("should allow unreadying during the ready gate before advancing when all are ready again")
+        void givenReadyGate_whenPlayerReadiesAndUnreadies_thenCountdownWaitsUntilBothReadyAgain() {
+            ReadyGateSetup setup = enterReadyGate("WsUnready");
+            long firstHandNumber = setup.initialState().path("handNumber").asLong();
+
+            setup.host().sendReady();
+            setup.host().awaitPublicState(state -> isReadyGate(state)
+                    && isReadyForNextHand(state, HOST_NAME)
+                    && !isReadyForNextHand(state, OTHER_NAME));
+
+            setup.host().sendUnready();
+            setup.host().awaitPublicState(state -> isReadyGate(state)
+                    && !isReadyForNextHand(state, HOST_NAME)
+                    && !isReadyForNextHand(state, OTHER_NAME));
+
+            setup.other().sendReady();
+            JsonNode oneReady = setup.host().awaitPublicState(state -> isReadyGate(state)
+                    && !isReadyForNextHand(state, HOST_NAME)
+                    && isReadyForNextHand(state, OTHER_NAME));
+            assertThat(oneReady.path("handNumber").asLong()).isEqualTo(firstHandNumber);
+
+            setup.host().sendReady();
+            JsonNode nextHand = setup.host().awaitPublicState(state ->
+                    state.path("handNumber").asLong() > firstHandNumber && isFreshHand(state));
+            assertThat(nextHand.path("handNumber").asLong()).isEqualTo(firstHandNumber + 1);
+            assertThat(nextHand.path("stateRevision").asLong())
+                    .isPositive()
+                    .isLessThan(oneReady.path("stateRevision").asLong());
+        }
+
+        private static Stream<Arguments> invalidActionFrames() {
+            return Stream.of(
+                    Arguments.of(
+                            "{\"action\":\"CALL\",\"amount\":-5}",
+                            "UNEXPECTED_AMOUNT",
+                            "CALL",
+                            "No amount needed; yours: -5"),
+                    Arguments.of(
+                            "{\"action\":\"BET\",\"amount\":0}",
+                            "AMOUNT_REQUIRED",
+                            "BET",
+                            "Amount must be positive; yours: 0"),
+                    Arguments.of(
+                            "{\"action\":\"RAISE\",\"amount\":0}",
+                            "AMOUNT_REQUIRED",
+                            "RAISE",
+                            "Amount must be positive; yours: 0"),
+                    Arguments.of(
+                            "{\"action\":\"BET\",\"amount\":-10}",
+                            "NEGATIVE_AMOUNT",
+                            "BET",
+                            "Amount must be positive; yours: -10"));
+        }
+
+        @ParameterizedTest
+        @MethodSource("invalidActionFrames")
+        @DisplayName("should reject invalid raw action frames with structured private feedback without changing state")
+        void givenInvalidActionFrame_whenSendOverStomp_thenPublishActionErrorAndPreserveState(
+                String rawJson, String expectedCode, String expectedAction, String expectedMessage) {
+            StartedHeadToHead game = startConnectedHeadToHead("RawInvalidAction");
+            long revisionBefore = game.host().publicState().path("stateRevision").asLong();
+
+            game.acting().sendRawAction(rawJson);
+
+            JsonNode feedback = game.acting().awaitFeedback(fb -> "ACTION_ERROR".equals(fb.path("type").asString()));
+            assertThat(feedback.path("code").asString()).isEqualTo(expectedCode);
+            assertThat(feedback.path("action").asString()).isEqualTo(expectedAction);
+            assertThat(feedback.path("message").asString()).isEqualTo(expectedMessage);
+            assertThat(game.host().publicState().path("stateRevision").asLong()).isEqualTo(revisionBefore);
+        }
+
+        @Test
+        @DisplayName("should return structured feedback for malformed JSON, wrong-typed amount, oversized amount, and illegal moves")
+        void givenActionAndReadyRefusals_whenSendOverStomp_thenPublishExpectedPrivateFeedback() {
+            StartedHeadToHead game = startConnectedHeadToHead("ActionRefusals");
+            long revisionBefore = game.host().publicState().path("stateRevision").asLong();
+
+            game.acting().sendRawAction("{\"action\":\"RAISE\",\"amount\":\"not-a-number\"}");
+            JsonNode wrongType = game.acting().awaitFeedback(fb ->
+                    "INVALID_ACTION_FORMAT".equals(fb.path("code").asString()));
+            assertThat(wrongType.path("type").asString()).isEqualTo("ACTION_ERROR");
+            assertThat(wrongType.path("action").asString()).isEqualTo("RAISE");
+            assertThat(wrongType.path("message").asString()).isEqualTo("Enter a valid action amount");
+
+            game.acting().sendRawAction("{bad");
+            JsonNode malformed = game.acting().awaitFeedback(fb ->
+                    "PLAYER_NOTIFICATION".equals(fb.path("type").asString()));
+            assertThat(isAbsent(malformed.path("code"))).isTrue();
+            assertThat(isAbsent(malformed.path("action"))).isTrue();
+            assertThat(malformed.path("message").asString())
+                    .isEqualTo("Invalid action request format. Please try again with a valid amount.");
+
+            game.acting().sendAction("RAISE", 10_000_001);
+            JsonNode oversized = game.acting().awaitFeedback(fb ->
+                    "Amount cannot exceed 10,000,000".equals(fb.path("message").asString()));
+            assertThat(oversized.path("type").asString()).isEqualTo("ACTION_ERROR");
+            assertThat(oversized.path("code").asString()).isEqualTo("INVALID_ACTION_FORMAT");
+            assertThat(oversized.path("action").asString()).isEqualTo("RAISE");
+
+            game.acting().sendAction("RAISE", 2000);
+            JsonNode insufficient = game.acting().awaitFeedback(fb ->
+                    "INSUFFICIENT_CHIPS".equals(fb.path("code").asString()));
+            assertThat(insufficient.path("type").asString()).isEqualTo("ACTION_ERROR");
+            assertThat(insufficient.path("action").asString()).isEqualTo("RAISE");
+            int chips = findPlayer(game.host().publicState(), game.acting().name()).path("chips").asInt();
+            assertThat(insufficient.path("message").asString())
+                    .isEqualTo("You only have " + chips + " chips (you entered 2000).");
+
+            game.acting().sendAction("CHECK", 0);
+            JsonNode illegalCheck = game.acting().awaitFeedback(fb ->
+                    "CHECK_NOT_AVAILABLE".equals(fb.path("code").asString()));
+            assertThat(illegalCheck.path("type").asString()).isEqualTo("ACTION_ERROR");
+            assertThat(illegalCheck.path("action").asString()).isEqualTo("CHECK");
+            assertThat(illegalCheck.path("message").asString()).isNotBlank();
+
+            game.acting().sendReady();
+            JsonNode readyClosed = game.acting().awaitFeedback(fb ->
+                    "ACTION_REJECTED".equals(fb.path("code").asString()));
+            assertThat(readyClosed.path("type").asString()).isEqualTo("ACTION_ERROR");
+            assertThat(readyClosed.path("action").asString()).isEqualTo("READY");
+            assertThat(readyClosed.path("message").asString()).isEqualTo("The ready check has already closed.");
+
+            game.waiting().sendAction("CHECK", 0);
+            JsonNode notYourTurn = game.waiting().awaitFeedback(fb ->
+                    "NOT_YOUR_TURN".equals(fb.path("code").asString()));
+            assertThat(notYourTurn.path("type").asString()).isEqualTo("ACTION_ERROR");
+            assertThat(notYourTurn.path("action").asString()).isEqualTo("CHECK");
+            assertThat(notYourTurn.path("message").asString()).isEqualTo("It's not your turn yet.");
+
+            assertThat(game.host().publicState().path("stateRevision").asLong()).isEqualTo(revisionBefore);
+        }
+
+        @Test
+        @DisplayName("should return GAME_NOT_FOUND feedback and keep the session open when SEND targets a deleted room")
+        void givenClosedRoom_whenSendActionOnOpenStompSession_thenPublishGameNotFoundAndKeepSessionOpen() {
+            PlayerClient host = createPlayer(uniqueRoomName("DeletedRoomSend"), HOST_NAME, 2);
+            host.connect().subscribeRoom().subscribePrivateWithoutSnapshot();
+
+            client.leaveRoom(host.roomId(), host.token());
+            host.awaitRoomState(room -> "HOST_LEFT".equals(room.path("closedReason").asString()));
+
+            host.sendAction("CHECK", 0);
+
+            JsonNode feedback = host.awaitFeedback(fb -> "GAME_NOT_FOUND".equals(fb.path("code").asString()));
+            assertThat(feedback.path("type").asString()).isEqualTo("ACTION_ERROR");
+            assertThat(feedback.path("action").asString()).isEqualTo("CHECK");
+            assertThat(feedback.path("message").asString()).isEqualTo("This game is no longer available.");
+            assertThat(host.stompErrors()).isEmpty();
+            assertThat(host.isStompClosed()).isFalse();
+        }
+
+        @Test
         @DisplayName("should reject a stray action after showdown and conserve total chips")
         void givenShowdown_whenStrayActionSubmitted_thenRejectAndConserveChips() {
             String roomName = uniqueRoomName("GhostActionRoom");
@@ -429,6 +724,26 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
         return new ReadyGateSetup(host, other, initialState, readyGateState);
     }
 
+    private StartedHeadToHead startConnectedHeadToHead(String roomPrefix) {
+        String roomName = uniqueRoomName(roomPrefix);
+        PlayerClient host = createPlayer(roomName, HOST_NAME, 2);
+        String gameId = host.roomId();
+        PlayerClient guest = joinPlayer(roomName, OTHER_NAME);
+        client.startGame(gameId, host.token());
+
+        host.connect().subscribeGame().subscribePrivate();
+        guest.connect().subscribeGame().subscribePrivate();
+        awaitActive(host, HOST_NAME, OTHER_NAME);
+
+        String currentPlayer = host.publicState().path("currentPlayerName").asString();
+        boolean hostActs = HOST_NAME.equals(currentPlayer);
+        return new StartedHeadToHead(
+                host,
+                guest,
+                hostActs ? host : guest,
+                hostActs ? guest : host);
+    }
+
     private void awaitActive(PlayerClient observer, String... playerNames) {
         for (String playerName : playerNames) {
             observer.awaitPlayerStatus(playerName, "ACTIVE");
@@ -471,5 +786,19 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
             PlayerClient other,
             JsonNode initialState,
             JsonNode readyGateState) {
+    }
+
+    private record StartedHeadToHead(
+            PlayerClient host,
+            PlayerClient guest,
+            PlayerClient acting,
+            PlayerClient waiting) {
+    }
+
+    private record StreetStep(
+            String phase,
+            int communityCards,
+            String action,
+            boolean showdown) {
     }
 }
