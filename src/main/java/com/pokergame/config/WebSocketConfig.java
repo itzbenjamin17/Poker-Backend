@@ -29,6 +29,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final WebSocketAuthInterceptor webSocketAuthInterceptor;
     private final WebSocketRateLimitInterceptor webSocketRateLimitInterceptor;
+    private final SubscribeReceiptInterceptor subscribeReceiptInterceptor;
     private final List<String> allowedOrigins;
     private TaskScheduler messageBrokerTaskScheduler;
 
@@ -43,13 +44,16 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
      *
      * @param webSocketAuthInterceptor authenticates and authorizes STOMP frames
      * @param webSocketRateLimitInterceptor throttles client SEND frames
+     * @param subscribeReceiptInterceptor sends STOMP RECEIPT frames for SUBSCRIBE requests
      * @param allowedOrigins allowed origin patterns for WebSocket handshake
      */
     public WebSocketConfig(WebSocketAuthInterceptor webSocketAuthInterceptor,
                            WebSocketRateLimitInterceptor webSocketRateLimitInterceptor,
+                           SubscribeReceiptInterceptor subscribeReceiptInterceptor,
                            @Value("${app.security.cors.allowed-origins}") List<String> allowedOrigins) {
         this.webSocketAuthInterceptor = webSocketAuthInterceptor;
         this.webSocketRateLimitInterceptor = webSocketRateLimitInterceptor;
+        this.subscribeReceiptInterceptor = subscribeReceiptInterceptor;
         this.allowedOrigins = allowedOrigins;
     }
 
@@ -98,8 +102,11 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
      */
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
-        // Register interceptors to authenticate STOMP CONNECT and throttle messages
-        registration.interceptors(webSocketAuthInterceptor, webSocketRateLimitInterceptor);
+        // Register interceptors to authenticate STOMP CONNECT, throttle messages, and emit SUBSCRIBE receipts
+        registration.interceptors(
+                webSocketAuthInterceptor,
+                webSocketRateLimitInterceptor,
+                subscribeReceiptInterceptor);
     }
 
     /**
