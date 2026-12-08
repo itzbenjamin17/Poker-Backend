@@ -14,11 +14,11 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
-import org.springframework.web.client.HttpClientErrorException;
 import tools.jackson.databind.JsonNode;
 
 /**
- * End-to-end HTTP tests for room creation, joining, leaving, host destruction, and concurrent room uniqueness.
+ * End-to-end black-box HTTP and STOMP tests for room creation, joining, leaving, host closure,
+ * and concurrent room-name uniqueness.
  */
 @Tag("e2e")
 @DisplayName("Room lobby E2E")
@@ -29,17 +29,23 @@ class RoomLobbyE2E extends AbstractE2ESupport {
     class RoomLifecycle {
 
         @Test
-        @DisplayName("should create a room, join it, and fetch updated room details")
+        @DisplayName("should create a room, join it, and push updated room details")
         void givenCreatedRoom_whenPlayerJoins_thenRoomInfoReflectsBothPlayers() {
-            String roomName = uniqueName("LifecycleRoom");
-            JsonNode createData = createRoom(roomName, "HostAlpha", 6);
-            String roomId = createData.path("roomId").asString();
-            String hostToken = createData.path("token").asString();
+            String roomName = uniqueRoomName("LifecycleRoom");
+            PlayerClient host = createPlayer(roomName, "HostAlpha", 6);
+            assertThat(host.claims().playerName()).isEqualTo("HostAlpha");
+            assertThat(host.claims().roomId()).isNotBlank();
+            assertThat(host.claims().membershipId()).isNotBlank();
 
-            JsonNode joinData = joinRoom(roomName, "PlayerBeta");
-            JsonNode roomInfo = getRoomData(roomId, hostToken);
+            host.connect().subscribeRoom();
+            assertThat(host.roomState().path("players")).hasSize(1);
+            assertThat(host.roomState().path("canStartGame").asBoolean()).isFalse();
 
-            assertThat(joinData.path("roomId").asString()).isEqualTo(roomId);
+            PlayerClient guest = joinPlayer(roomName, "PlayerBeta");
+            assertThat(guest.roomId()).isEqualTo(host.roomId());
+            assertThat(guest.membershipId()).isNotEqualTo(host.membershipId());
+
+            JsonNode roomInfo = host.awaitRoomState(room -> room.path("players").size() == 2);
             assertThat(roomInfo.path("roomName").asString()).isEqualTo(roomName);
             assertThat(roomInfo.path("players")).hasSize(2);
             assertThat(roomInfo.path("canStartGame").asBoolean()).isTrue();
@@ -48,15 +54,16 @@ class RoomLobbyE2E extends AbstractE2ESupport {
         @Test
         @DisplayName("should keep a room open when a non-host player leaves")
         void givenNonHostLeaves_whenLeaveRoom_thenRoomRemainsAvailable() {
-            String roomName = uniqueName("LeaveNonHostRoom");
-            JsonNode createData = createRoom(roomName, "HostGamma", 6);
-            String roomId = createData.path("roomId").asString();
-            String hostToken = createData.path("token").asString();
-            String playerToken = joinRoom(roomName, "PlayerDelta").path("token").asString();
+            String roomName = uniqueRoomName("LeaveNonHostRoom");
+            PlayerClient host = createPlayer(roomName, "HostGamma", 6);
+            host.connect().subscribeRoom();
 
-            int leaveStatus = leaveRoom(roomId, playerToken);
-            JsonNode roomInfo = getRoomData(roomId, hostToken);
+            PlayerClient guest = joinPlayer(roomName, "PlayerDelta");
+            host.awaitRoomState(room -> room.path("players").size() == 2);
 
+            int leaveStatus = client.leaveRoom(host.roomId(), guest.token());
+
+            JsonNode roomInfo = host.awaitRoomState(room -> room.path("players").size() == 1);
             assertThat(leaveStatus).isEqualTo(204);
             assertThat(roomInfo.path("players")).hasSize(1);
             assertThat(roomInfo.path("players").get(0).path("name").asString()).isEqualTo("HostGamma");
@@ -64,17 +71,18 @@ class RoomLobbyE2E extends AbstractE2ESupport {
         }
 
         @Test
-        @DisplayName("should close the room when the host leaves")
+        @DisplayName("should close the room and push closedReason when the host leaves")
         void givenHostLeaves_whenLeaveRoom_thenRoomIsClosed() {
-            JsonNode createData = createRoom(uniqueName("HostLeaveRoom"), "HostEpsilon", 6);
-            String roomId = createData.path("roomId").asString();
-            String hostToken = createData.path("token").asString();
+            PlayerClient host = createPlayer(uniqueRoomName("HostLeaveRoom"), "HostEpsilon", 6);
+            String roomId = host.roomId();
+            host.connect().subscribeRoom();
 
-            int leaveStatus = leaveRoom(roomId, hostToken);
+            int leaveStatus = client.leaveRoom(roomId, host.token());
 
-            HttpClientErrorException notFound = expectRejection(() -> getRoomData(roomId, hostToken));
+            JsonNode closed = host.awaitRoomState(room -> !isAbsent(room.path("closedReason")));
             assertThat(leaveStatus).isEqualTo(204);
-            assertThat(notFound.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+            assertThat(closed.path("closedReason").asString()).isEqualTo("HOST_LEFT");
+            client.getRoomRaw(roomId, host.token()).assertProblem(HttpStatus.NOT_FOUND, "Room not found");
         }
     }
 
@@ -82,7 +90,7 @@ class RoomLobbyE2E extends AbstractE2ESupport {
     @DisplayName("should allow only one successful create when the same room name is submitted concurrently")
     void givenConcurrentDuplicateCreates_whenCreateRoom_thenOnlyOneRequestSucceeds() throws Exception {
         int attempts = 8;
-        String roomName = uniqueName("ConcurrentCreate");
+        String roomName = uniqueRoomName("ConcurrentCreate");
         CyclicBarrier barrier = new CyclicBarrier(attempts);
         List<Future<Boolean>> outcomes = new ArrayList<>();
 
@@ -92,14 +100,17 @@ class RoomLobbyE2E extends AbstractE2ESupport {
                 String host = "Host" + index;
                 outcomes.add(executor.submit(() -> {
                     barrier.await(DEFAULT_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-                    try {
-                        createRoom(roomName, host, 6);
+                    PokerTestClient.HttpResult result = client.createRoomRaw(roomName, host, 6);
+                    if (result.statusCode() == HttpStatus.OK.value()) {
+                        JsonNode body = result.json();
+                        assertThat(body.path("roomId").asString()).isNotBlank();
+                        assertThat(body.path("token").asString()).isNotBlank();
                         return true;
-                    } catch (HttpClientErrorException rejection) {
-                        assertProblem(rejection, HttpStatus.BAD_REQUEST,
-                                "Room name '" + roomName + "' is already taken. Please choose a different name.");
-                        return false;
                     }
+                    result.assertProblem(
+                            HttpStatus.BAD_REQUEST,
+                            "Room name '" + roomName + "' is already taken. Please choose a different name.");
+                    return false;
                 }));
             }
 

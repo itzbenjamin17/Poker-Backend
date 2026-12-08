@@ -37,11 +37,35 @@ Reviewers enforce these standards on every change. System architecture and runti
 
 ## Tests
 
-- **Unit (`@Tag("unit")` `*Test.java`):** Map 1:1 to production classes under matching packages with zero Spring context.
-- **Integration (`@Tag("integration")` `*IT.java`):** Grouped by related files to check one boundary or behavior (security, rate limits, persistence, timing, web layer) with real Spring wiring; may assert on internal beans and start a real port.
-- **E2E (`@Tag("e2e")` `*E2E.java`):** Multi-step player journeys through public REST and STOMP interfaces only. Internal beans are allowed for setup, cleanup, and waiting on subscriptions, never for assertions.
-- **File discipline:** Keep `@Tag` aligned with the class suffix, fold new tests into an existing related `*IT` or 1:1 `*Test` (adding a new test file only alongside a new production class), and keep tests distinct without duplicates.
-- **Assertions and async cleanup:** Assert public game outcomes, chip balances, client snapshots, and published messages rather than private fields or internal delegation. Use Awaitility or state conditions instead of timing sleeps, and clean up threads, sockets, and Spring contexts.
+### Tiers
+
+- **Unit (`@Tag("unit")` `*Test.java`):** No Spring context. Test `room` through `Room.handle`, `views` with a fixed time, `timers` with a fake scheduler and clock, and `runtime` with fake adapters (in-memory store, recording room publisher, fake scheduler, fake clock, stacked `DeckSource`).
+- **Integration (`@Tag("integration")` `*IT.java`):** One real piece of infrastructure each: the WAL on disk (including storage-fault injection), Spring security and filters, and web slices with a real runtime.
+- **E2E (`@Tag("e2e")` `*E2E.java`):** The full server over HTTP and STOMP only.
+
+### Banned
+
+If a test needs any of these, fix the module shape rather than the test:
+
+- Mocking any `com.pokergame` class. Fakes are allowed only for outbound adapters: the WAL store, room publisher, room timers, clock, and `DeckSource`.
+- `ReflectionTestUtils` and `setAccessible`.
+- Mockito `verify(...)` to check which calls were made; assert outcomes, views, sent messages, and running timers instead.
+- Room-lock code in tests, except in the lock classes' own unit test.
+- Testing a module's package-private helpers directly, except pure stateless maths inside `room` (`HandEvaluator`, `PotCalculator`, `ShowdownResolver`).
+
+### E2E Rules
+
+- Keep E2E tests in `src/test/java/com/pokergame/e2e/`, named `*E2E.java`, each annotated with `@Tag("e2e")`.
+- Import nothing from `com.pokergame` except `PokerApplication` (no DTOs, enums, services, `JwtService`, `RoomCoordinator`, or `testutil` classes); decode JSON as `JsonNode` or `Map`.
+- Isolate every test with unique room names (random suffix) and no teardown through internals.
+- Follow the frontend waiting order: `CONNECT`; `SUBSCRIBE` with a `receipt` header and wait for `RECEIPT` (never Spring's broker registries); read the HTTP snapshot once; merge public game state by `(handNumber, stateRevision)` keeping the newest (`stateRevision` resets to `1` each hand), and keep the latest received message for room data and private state. Every later change must arrive by push with no HTTP polling fallback, except polling `GET /api/room/{roomId}` until `404` after finished-room review cleanup.
+- Read JWT claims (`sub`, `roomId`, `membershipId`) by Base64URL-decoding the payload, never through `JwtService`.
+- Use `@ActiveProfiles({"test", "e2e"})` for short timings, and isolate tests that enable `poker.rate-limiting.enabled` or need much shorter timeouts in their own Spring context.
+
+### Test Hygiene
+
+- Keep `@Tag` aligned with the class suffix and keep tests distinct without duplicates.
+- Use Awaitility or state conditions instead of timing sleeps, and clean up threads, sockets, and Spring contexts.
 
 ## Logging
 

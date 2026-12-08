@@ -2,22 +2,14 @@ package com.pokergame.e2e;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.pokergame.dto.request.PlayerActionRequest;
-import com.pokergame.dto.response.PlayerFeedbackResponse;
-import com.pokergame.enums.PlayerAction;
-import com.pokergame.enums.RejectedAction;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
-import org.springframework.messaging.simp.stomp.StompSession;
-import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.socket.messaging.WebSocketStompClient;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -41,15 +33,14 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
         @Test
         @DisplayName("should reject start game requests when only one player is present")
         void givenSinglePlayerRoom_whenStartGame_thenReturnForbiddenAndKeepRoomInLobby() {
-            JsonNode hostData = createRoom(uniqueName("SinglePlayerStartRoom"), "SoloHost", 6);
-            String roomId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
+            PlayerClient host = createPlayer(uniqueRoomName("SinglePlayerStartRoom"), "SoloHost", 6);
 
-            HttpClientErrorException rejection = expectRejection(() -> startGame(roomId, hostToken));
+            PokerTestClient.HttpResult rejection = client.startGameRaw(host.roomId(), host.token());
 
-            assertProblem(rejection, HttpStatus.FORBIDDEN,
+            rejection.assertProblem(
+                    HttpStatus.FORBIDDEN,
                     "Need at least 2 players to start game. Please wait for more players to join.");
-            assertThat(getRoomData(roomId, hostToken).path("gameStarted").asBoolean()).isFalse();
+            assertThat(client.getRoom(host.roomId(), host.token()).path("gameStarted").asBoolean()).isFalse();
         }
     }
 
@@ -60,26 +51,28 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
         @Test
         @DisplayName("should hide hole cards publicly, give each player their own two cards, and refuse outsiders")
         void givenStartedGame_whenPlayersAndOutsiderReadState_thenOnlyOwnHoleCardsAreVisible() {
-            String roomName = uniqueName("PrivacyRoom");
-            JsonNode hostData = createRoom(roomName, "PrivacyHost", 6);
-            String gameId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String guestToken = joinRoom(roomName, "PrivacyGuest").path("token").asString();
-            startGame(gameId, hostToken);
+            String roomName = uniqueRoomName("PrivacyRoom");
+            PlayerClient host = createPlayer(roomName, "PrivacyHost", 6);
+            String gameId = host.roomId();
+            PlayerClient guest = joinPlayer(roomName, "PrivacyGuest");
+            client.startGame(gameId, host.token());
 
-            JsonNode publicState = readGameState(gameId, hostToken);
+            JsonNode publicState = client.getGameState(gameId, host.token());
             assertThat(publicState.path("phase").asString()).isEqualTo("PRE_FLOP");
             assertThat(publicState.path("players")).hasSize(2);
-            for (String viewerToken : List.of(hostToken, guestToken)) {
-                for (JsonNode player : readGameState(gameId, viewerToken).path("players")) {
+            assertThat(isAbsent(publicState.path("deck"))).isTrue();
+            for (String viewerToken : List.of(host.token(), guest.token())) {
+                JsonNode viewedState = client.getGameState(gameId, viewerToken);
+                assertThat(isAbsent(viewedState.path("deck"))).isTrue();
+                for (JsonNode player : viewedState.path("players")) {
                     assertThat(isAbsent(player.path("holeCards")))
                             .as("public state must not reveal hole cards of %s", player.path("name").asString())
                             .isTrue();
                 }
             }
 
-            JsonNode hostPrivate = readPrivateState(gameId, hostToken);
-            JsonNode guestPrivate = readPrivateState(gameId, guestToken);
+            JsonNode hostPrivate = client.getPrivateState(gameId, host.token());
+            JsonNode guestPrivate = client.getPrivateState(gameId, guest.token());
             assertThat(hostPrivate.path("playerId").asString())
                     .isEqualTo(findPlayer(publicState, "PrivacyHost").path("id").asString());
             assertThat(guestPrivate.path("playerId").asString())
@@ -91,13 +84,9 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
             guestPrivate.path("holeCards").forEach(card -> dealtCards.add(card.asString()));
             assertThat(dealtCards).as("all four dealt hole cards are distinct").hasSize(4);
 
-            String outsiderToken = createRoom(uniqueName("PrivacyOutsiderRoom"), "PrivacyOutsider", 6)
-                    .path("token")
-                    .asString();
-            assertProblem(expectRejection(() -> readGameState(gameId, outsiderToken)),
-                    HttpStatus.FORBIDDEN, WRONG_GAME_DETAIL);
-            assertProblem(expectRejection(() -> readPrivateState(gameId, outsiderToken)),
-                    HttpStatus.FORBIDDEN, WRONG_GAME_DETAIL);
+            PlayerClient outsider = createPlayer(uniqueRoomName("PrivacyOutsiderRoom"), "PrivacyOutsider", 6);
+            client.getGameStateRaw(gameId, outsider.token()).assertProblem(HttpStatus.FORBIDDEN, WRONG_GAME_DETAIL);
+            client.getPrivateStateRaw(gameId, outsider.token()).assertProblem(HttpStatus.FORBIDDEN, WRONG_GAME_DETAIL);
         }
     }
 
@@ -107,59 +96,55 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
 
         @Test
         @DisplayName("should remove a non-current player who leaves a three-player game and let the rest keep playing")
-        void givenThreePlayerGame_whenNonCurrentPlayerLeaves_thenRemainingPlayersCanStillAct() throws Exception {
-            String roomName = uniqueName("LeaveThreePlayerRoom");
-            JsonNode hostData = createRoom(roomName, "HostLeaveThree", 6);
-            String gameId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String secondToken = joinRoom(roomName, "SecondLeaveThree").path("token").asString();
-            String thirdToken = joinRoom(roomName, "ThirdLeaveThree").path("token").asString();
-            startGame(gameId, hostToken);
+        void givenThreePlayerGame_whenNonCurrentPlayerLeaves_thenRemainingPlayersCanStillAct() {
+            String roomName = uniqueRoomName("LeaveThreePlayerRoom");
+            PlayerClient host = createPlayer(roomName, "HostLeaveThree", 6);
+            String gameId = host.roomId();
+            PlayerClient second = joinPlayer(roomName, "SecondLeaveThree");
+            PlayerClient third = joinPlayer(roomName, "ThirdLeaveThree");
+            client.startGame(gameId, host.token());
 
-            String initialCurrent = readGameState(gameId, hostToken).path("currentPlayerName").asString();
-            boolean secondIsCurrent = "SecondLeaveThree".equals(initialCurrent);
-            String leavingName = secondIsCurrent ? "ThirdLeaveThree" : "SecondLeaveThree";
-            String leavingToken = secondIsCurrent ? thirdToken : secondToken;
-            String remainingGuestName = secondIsCurrent ? "SecondLeaveThree" : "ThirdLeaveThree";
-            String remainingGuestToken = secondIsCurrent ? secondToken : thirdToken;
+            host.connect().subscribeGame();
+            String initialCurrent = host.publicState().path("currentPlayerName").asString();
+            boolean secondIsCurrent = second.name().equals(initialCurrent);
+            PlayerClient leaving = secondIsCurrent ? third : second;
+            PlayerClient remainingGuest = secondIsCurrent ? second : third;
 
-            int leaveStatus = leaveRoom(gameId, leavingToken);
+            int leaveStatus = client.leaveRoom(gameId, leaving.token());
 
             assertThat(leaveStatus).isEqualTo(204);
-            JsonNode afterLeave = readGameState(gameId, hostToken);
-            assertThat(afterLeave.path("players")).hasSize(2);
+            JsonNode afterLeave = host.awaitPublicState(state -> state.path("players").size() == 2);
             assertThat(afterLeave.path("players"))
                     .extracting(player -> player.path("name").asString())
-                    .containsExactlyInAnyOrder("HostLeaveThree", remainingGuestName)
-                    .doesNotContain(leavingName);
+                    .containsExactlyInAnyOrder(host.name(), remainingGuest.name())
+                    .doesNotContain(leaving.name());
 
-            WebSocketStompClient stompClient = createStompClient();
-            PlayerActor hostActor = new PlayerActor("HostLeaveThree", hostToken, connectSession(stompClient, hostToken));
-            PlayerActor guestActor = new PlayerActor(
-                    remainingGuestName, remainingGuestToken, connectSession(stompClient, remainingGuestToken));
-            awaitActive(gameId, hostToken, "HostLeaveThree", remainingGuestName);
+            remainingGuest.connect();
+            awaitActive(host, host.name(), remainingGuest.name());
 
-            JsonNode beforeFirstAction = readGameState(gameId, hostToken);
+            JsonNode beforeFirstAction = host.publicState();
             String firstCurrentPlayer = beforeFirstAction.path("currentPlayerName").asString();
             String firstPhase = beforeFirstAction.path("phase").asString();
             performActionByCurrentPlayer(
-                    gameId,
-                    new PlayerActionRequest(PlayerAction.CALL, 0),
-                    hostActor,
-                    guestActor,
+                    host,
+                    "CALL",
+                    0,
+                    host,
+                    remainingGuest,
                     state -> !firstCurrentPlayer.equals(state.path("currentPlayerName").asString())
                             || !firstPhase.equals(state.path("phase").asString()));
 
-            String folder = readGameState(gameId, hostToken).path("currentPlayerName").asString();
-            String winner = "HostLeaveThree".equals(folder) ? remainingGuestName : "HostLeaveThree";
+            String folder = host.publicState().path("currentPlayerName").asString();
+            String winner = host.name().equals(folder) ? remainingGuest.name() : host.name();
             performActionByCurrentPlayer(
-                    gameId,
-                    new PlayerActionRequest(PlayerAction.FOLD, 0),
-                    hostActor,
-                    guestActor,
+                    host,
+                    "FOLD",
+                    0,
+                    host,
+                    remainingGuest,
                     state -> "SHOWDOWN".equals(state.path("phase").asString()));
 
-            JsonNode afterFold = readGameState(gameId, hostToken);
+            JsonNode afterFold = host.publicState();
             assertThat(playerHasFolded(afterFold, folder)).isTrue();
             assertThat(afterFold.path("winners")).extracting(JsonNode::asString).containsExactly(winner);
         }
@@ -171,33 +156,33 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
 
         @Test
         @DisplayName("should advance through multiple streets when players act through the public action API")
-        void givenTwoPlayerGame_whenPlayersActAcrossRounds_thenGameAdvancesToTheTurn() throws Exception {
-            String roomName = uniqueName("FullRoundRoom");
-            JsonNode hostData = createRoom(roomName, "RoundHost", 6);
-            String gameId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String guestToken = joinRoom(roomName, "RoundGuest").path("token").asString();
-            startGame(gameId, hostToken);
+        void givenTwoPlayerGame_whenPlayersActAcrossRounds_thenGameAdvancesToTheTurn() {
+            String roomName = uniqueRoomName("FullRoundRoom");
+            PlayerClient host = createPlayer(roomName, "RoundHost", 6);
+            String gameId = host.roomId();
+            PlayerClient guest = joinPlayer(roomName, "RoundGuest");
+            client.startGame(gameId, host.token());
 
-            WebSocketStompClient stompClient = createStompClient();
-            PlayerActor host = new PlayerActor("RoundHost", hostToken, connectSession(stompClient, hostToken));
-            PlayerActor guest = new PlayerActor("RoundGuest", guestToken, connectSession(stompClient, guestToken));
-            awaitActive(gameId, hostToken, "RoundHost", "RoundGuest");
+            host.connect().subscribeGame();
+            guest.connect();
+            awaitActive(host, "RoundHost", "RoundGuest");
 
-            String firstToAct = readGameState(gameId, hostToken).path("currentPlayerName").asString();
+            String firstToAct = host.publicState().path("currentPlayerName").asString();
             String secondToAct = "RoundHost".equals(firstToAct) ? "RoundGuest" : "RoundHost";
 
             performActionByCurrentPlayer(
-                    gameId,
-                    new PlayerActionRequest(PlayerAction.CALL, 0),
+                    host,
+                    "CALL",
+                    0,
                     host,
                     guest,
                     state -> "PRE_FLOP".equals(state.path("phase").asString())
                             && secondToAct.equals(state.path("currentPlayerName").asString()));
 
             performActionByCurrentPlayer(
-                    gameId,
-                    new PlayerActionRequest(PlayerAction.CHECK, 0),
+                    host,
+                    "CHECK",
+                    0,
                     host,
                     guest,
                     state -> "FLOP".equals(state.path("phase").asString())
@@ -205,23 +190,26 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
                             && secondToAct.equals(state.path("currentPlayerName").asString()));
 
             performActionByCurrentPlayer(
-                    gameId,
-                    new PlayerActionRequest(PlayerAction.CHECK, 0),
+                    host,
+                    "CHECK",
+                    0,
                     host,
                     guest,
                     state -> "FLOP".equals(state.path("phase").asString())
                             && firstToAct.equals(state.path("currentPlayerName").asString()));
 
             performActionByCurrentPlayer(
-                    gameId,
-                    new PlayerActionRequest(PlayerAction.CHECK, 0),
+                    host,
+                    "CHECK",
+                    0,
                     host,
                     guest,
                     state -> "TURN".equals(state.path("phase").asString())
                             && state.path("communityCards").size() == 4);
 
-            JsonNode turnState = readGameState(gameId, hostToken);
+            JsonNode turnState = host.publicState();
             assertThat(turnState.path("pot").asInt()).isEqualTo(40);
+            assertThat(totalChipsAndPot(turnState)).isEqualTo(TOTAL_CHIPS);
         }
     }
 
@@ -231,74 +219,68 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
 
         @Test
         @DisplayName("should eventually destroy the room when one player remains after a game leave")
-        void givenOnePlayerRemaining_whenGameEnds_thenRoomIsDestroyed() throws Exception {
-            String roomName = uniqueName("EndGameCleanupRoom");
-            JsonNode hostData = createRoom(roomName, "EndHost", 6);
-            String gameId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String guestToken = joinRoom(roomName, "EndGuest").path("token").asString();
-            startGame(gameId, hostToken);
+        void givenOnePlayerRemaining_whenGameEnds_thenRoomIsDestroyed() {
+            String roomName = uniqueRoomName("EndGameCleanupRoom");
+            PlayerClient host = createPlayer(roomName, "EndHost", 6);
+            String gameId = host.roomId();
+            PlayerClient guest = joinPlayer(roomName, "EndGuest");
+            client.startGame(gameId, host.token());
 
-            WebSocketStompClient stompClient = createStompClient();
-            connectSession(stompClient, hostToken);
-            connectSession(stompClient, guestToken);
+            host.connect().subscribeGame();
+            guest.connect();
+            awaitActive(host, "EndHost", "EndGuest");
 
-            int leaveStatus = leaveRoom(gameId, guestToken);
+            int leaveStatus = client.leaveRoom(gameId, guest.token());
 
             assertThat(leaveStatus).isEqualTo(204);
-            awaitRoomDestruction(gameId, hostToken);
+            host.awaitPublicState(state -> !isAbsent(state.path("gameEnd")));
+            awaitRoomDestruction(gameId, host.token());
         }
 
         @Test
         @DisplayName("should allow claim win when every other non-out player is disconnected")
-        void givenDisconnectedOpponents_whenClaimWin_thenReturnFinalResultAndCleanupRoom() throws Exception {
-            String roomName = uniqueName("ClaimWinRoom");
-            JsonNode hostData = createRoom(roomName, "ClaimHost", 6);
-            String gameId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String guestToken = joinRoom(roomName, "ClaimGuest").path("token").asString();
-            startGame(gameId, hostToken);
+        void givenDisconnectedOpponents_whenClaimWin_thenReturnFinalResultAndCleanupRoom() {
+            String roomName = uniqueRoomName("ClaimWinRoom");
+            PlayerClient host = createPlayer(roomName, "ClaimHost", 6);
+            String gameId = host.roomId();
+            PlayerClient guest = joinPlayer(roomName, "ClaimGuest");
+            client.startGame(gameId, host.token());
 
-            WebSocketStompClient stompClient = createStompClient();
-            connectSession(stompClient, hostToken);
-            StompSession guestSession = connectSession(stompClient, guestToken);
-            awaitActive(gameId, hostToken, "ClaimHost", "ClaimGuest");
-            disconnectSession(guestSession);
-            awaitPlayerStatus(gameId, hostToken, "ClaimGuest", "DISCONNECTED");
+            host.connect().subscribeGame();
+            guest.connect();
+            awaitActive(host, "ClaimHost", "ClaimGuest");
+            guest.disconnect();
+            host.awaitPlayerStatus("ClaimGuest", "DISCONNECTED");
 
-            JsonNode claim = claimWin(gameId, hostToken);
+            JsonNode claim = client.claimWin(gameId, host.token());
 
             assertThat(claim.path("gameEnd").path("winner").asString()).isEqualTo("ClaimHost");
             assertThat(claim.path("gameEnd").path("isForfeit").asBoolean()).isTrue();
-            JsonNode review = readGameReview(gameId, hostToken);
+            JsonNode review = client.getGameReview(gameId, host.token());
             assertThat(review.path("gameEnd")).isEqualTo(claim.path("gameEnd"));
-            awaitRoomDestruction(gameId, hostToken);
+            awaitRoomDestruction(gameId, host.token());
         }
 
         @Test
         @DisplayName("should reject stale claim win requests once an opponent has reconnected")
-        void givenReconnectedOpponent_whenClaimWin_thenReturnForbiddenAndKeepGameRunning() throws Exception {
-            String roomName = uniqueName("ClaimRejectRoom");
-            JsonNode hostData = createRoom(roomName, "ClaimRejectHost", 6);
-            String gameId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String guestToken = joinRoom(roomName, "ClaimRejectGuest").path("token").asString();
-            startGame(gameId, hostToken);
+        void givenReconnectedOpponent_whenClaimWin_thenReturnForbiddenAndKeepGameRunning() {
+            String roomName = uniqueRoomName("ClaimRejectRoom");
+            PlayerClient host = createPlayer(roomName, "ClaimRejectHost", 6);
+            String gameId = host.roomId();
+            PlayerClient guest = joinPlayer(roomName, "ClaimRejectGuest");
+            client.startGame(gameId, host.token());
 
-            WebSocketStompClient stompClient = createStompClient();
-            connectSession(stompClient, hostToken);
-            StompSession guestSession = connectSession(stompClient, guestToken);
-            awaitActive(gameId, hostToken, "ClaimRejectHost", "ClaimRejectGuest");
-            disconnectSession(guestSession);
-            awaitPlayerStatus(gameId, hostToken, "ClaimRejectGuest", "DISCONNECTED");
+            host.connect().subscribeGame();
+            guest.connect();
+            awaitActive(host, "ClaimRejectHost", "ClaimRejectGuest");
+            guest.disconnect();
+            host.awaitPlayerStatus("ClaimRejectGuest", "DISCONNECTED");
 
-            connectSession(stompClient, guestToken);
-            awaitPlayerStatus(gameId, hostToken, "ClaimRejectGuest", "ACTIVE");
+            guest.connect();
+            host.awaitPlayerStatus("ClaimRejectGuest", "ACTIVE");
 
-            HttpClientErrorException rejection = expectRejection(() -> claimWin(gameId, hostToken));
-
-            assertProblem(rejection, HttpStatus.FORBIDDEN, "Cannot claim win right now.");
-            JsonNode state = readGameState(gameId, hostToken);
+            client.claimWinRaw(gameId, host.token()).assertProblem(HttpStatus.FORBIDDEN, "Cannot claim win right now.");
+            JsonNode state = host.publicState();
             assertThat(state.path("phase").asString()).isEqualTo("PRE_FLOP");
             assertThat(isAbsent(state.path("gameEnd"))).isTrue();
         }
@@ -310,70 +292,55 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
 
         @Test
         @DisplayName("should broadcast a public game update when a valid action is sent")
-        void givenValidAction_whenSendOverWebSocket_thenBroadcastUpdatedGameState() throws Exception {
-            String roomName = uniqueName("WsActionRoom");
-            JsonNode hostData = createRoom(roomName, HOST_NAME, 6);
-            String roomId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String otherToken = joinRoom(roomName, OTHER_NAME).path("token").asString();
+        void givenValidAction_whenSendOverWebSocket_thenBroadcastUpdatedGameState() {
+            String roomName = uniqueRoomName("WsActionRoom");
+            PlayerClient host = createPlayer(roomName, HOST_NAME, 6);
+            String roomId = host.roomId();
+            PlayerClient other = joinPlayer(roomName, OTHER_NAME);
 
-            WebSocketStompClient stompClient = createStompClient();
-            StompSession hostSession = connectSession(stompClient, hostToken);
-            StompSession otherSession = connectSession(stompClient, otherToken);
-            List<JsonNode> broadcasts = recordGameBroadcasts(hostSession, roomId);
+            host.connect().subscribeGameBeforeStart();
+            other.connect();
 
-            startGame(roomId, hostToken);
+            client.startGame(roomId, host.token());
 
-            JsonNode initialState = awaitBroadcast(broadcasts, GameplayLifecycleE2E::isFreshHand);
-            awaitActive(roomId, hostToken, HOST_NAME, OTHER_NAME);
-            String folder = initialState.path("currentPlayerName").asString();
+            JsonNode initialState = host.awaitPublicState(GameplayLifecycleE2E::isFreshHand);
+            awaitActive(host, HOST_NAME, OTHER_NAME);
+            long revisionBeforeFold = host.publicState().path("stateRevision").asLong();
+            String folder = host.publicState().path("currentPlayerName").asString();
             String winner = HOST_NAME.equals(folder) ? OTHER_NAME : HOST_NAME;
-            StompSession actingSession = HOST_NAME.equals(folder) ? hostSession : otherSession;
+            PlayerClient actingPlayer = HOST_NAME.equals(folder) ? host : other;
 
-            actingSession.send("/app/" + roomId + "/action", new PlayerActionRequest(PlayerAction.FOLD, 0));
+            actingPlayer.sendAction("FOLD", 0);
 
-            JsonNode afterFold = awaitBroadcast(broadcasts, state ->
-                    state.path("stateRevision").asLong() > initialState.path("stateRevision").asLong()
+            JsonNode afterFold = host.awaitPublicState(state ->
+                    state.path("stateRevision").asLong() > revisionBeforeFold
                             && playerHasFolded(state, folder));
             assertThat(afterFold.path("handNumber").asLong()).isEqualTo(initialState.path("handNumber").asLong());
             assertThat(afterFold.path("phase").asString()).isEqualTo("SHOWDOWN");
+            assertThat(afterFold.path("communityCards")).isEmpty();
             assertThat(afterFold.path("winners")).extracting(JsonNode::asString).containsExactly(winner);
+            for (JsonNode player : afterFold.path("players")) {
+                assertThat(isAbsent(player.path("holeCards"))).isTrue();
+            }
         }
 
         @Test
         @DisplayName("should advance immediately when all eligible players mark READY")
-        void givenReadyGate_whenAllEligiblePlayersReady_thenAdvanceWithoutWaitingForTimeout() throws Exception {
-            String roomName = uniqueName("WsAllReady");
-            JsonNode hostData = createRoom(roomName, HOST_NAME, 6);
-            String roomId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String otherToken = joinRoom(roomName, OTHER_NAME).path("token").asString();
-
-            WebSocketStompClient stompClient = createStompClient();
-            StompSession hostSession = connectSession(stompClient, hostToken);
-            StompSession otherSession = connectSession(stompClient, otherToken);
-            List<JsonNode> broadcasts = recordGameBroadcasts(hostSession, roomId);
-
-            startGame(roomId, hostToken);
-
-            JsonNode initialState = awaitBroadcast(broadcasts, GameplayLifecycleE2E::isFreshHand);
-            awaitActive(roomId, hostToken, HOST_NAME, OTHER_NAME);
-            StompSession actingSession = HOST_NAME.equals(initialState.path("currentPlayerName").asString())
-                    ? hostSession
-                    : otherSession;
-            actingSession.send("/app/" + roomId + "/action", new PlayerActionRequest(PlayerAction.FOLD, 0));
-
-            JsonNode readyGateState = awaitBroadcast(broadcasts, GameplayLifecycleE2E::isReadyGate);
-            assertThat(readyGateState.path("phase").asString()).isEqualTo("SHOWDOWN");
+        void givenReadyGate_whenAllEligiblePlayersReady_thenAdvanceWithoutWaitingForTimeout() {
+            ReadyGateSetup setup = enterReadyGate("WsAllReady");
+            JsonNode readyGateState = setup.readyGateState();
             assertThat(readyGateState.path("readyCountdownDeadlineEpochMs").asLong()).isPositive();
 
-            hostSession.send("/app/" + roomId + "/ready", "");
-            otherSession.send("/app/" + roomId + "/ready", "");
+            setup.host().sendReady();
+            setup.other().sendReady();
 
-            long firstHandNumber = initialState.path("handNumber").asLong();
-            JsonNode nextHand = awaitBroadcast(broadcasts, state ->
+            long firstHandNumber = setup.initialState().path("handNumber").asLong();
+            JsonNode nextHand = setup.host().awaitPublicState(state ->
                     state.path("handNumber").asLong() > firstHandNumber && isFreshHand(state));
             assertThat(nextHand.path("handNumber").asLong()).isEqualTo(firstHandNumber + 1);
+            assertThat(nextHand.path("stateRevision").asLong())
+                    .isPositive()
+                    .isLessThan(readyGateState.path("stateRevision").asLong());
             assertThat(nextHand.path("phase").asString()).isEqualTo("PRE_FLOP");
             assertThat(nextHand.path("pot").asInt()).isEqualTo(BLINDS_POT);
             assertThat(nextHand.path("serverTimeEpochMs").asLong())
@@ -383,40 +350,23 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
 
         @Test
         @DisplayName("should auto-advance on ready timeout when some players stay unready")
-        void givenReadyGate_whenOnePlayerStaysUnready_thenTimeoutForcesAdvance() throws Exception {
-            String roomName = uniqueName("WsReadyTimeout");
-            JsonNode hostData = createRoom(roomName, HOST_NAME, 6);
-            String roomId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String otherToken = joinRoom(roomName, OTHER_NAME).path("token").asString();
+        void givenReadyGate_whenOnePlayerStaysUnready_thenTimeoutForcesAdvance() {
+            ReadyGateSetup setup = enterReadyGate("WsReadyTimeout");
+            JsonNode readyGateState = setup.readyGateState();
 
-            WebSocketStompClient stompClient = createStompClient();
-            StompSession hostSession = connectSession(stompClient, hostToken);
-            StompSession otherSession = connectSession(stompClient, otherToken);
-            List<JsonNode> broadcasts = recordGameBroadcasts(hostSession, roomId);
+            setup.host().sendReady();
 
-            startGame(roomId, hostToken);
-
-            JsonNode initialState = awaitBroadcast(broadcasts, GameplayLifecycleE2E::isFreshHand);
-            awaitActive(roomId, hostToken, HOST_NAME, OTHER_NAME);
-            StompSession actingSession = HOST_NAME.equals(initialState.path("currentPlayerName").asString())
-                    ? hostSession
-                    : otherSession;
-            actingSession.send("/app/" + roomId + "/action", new PlayerActionRequest(PlayerAction.FOLD, 0));
-
-            JsonNode readyGateState = awaitBroadcast(broadcasts, GameplayLifecycleE2E::isReadyGate);
-            assertThat(readyGateState.path("phase").asString()).isEqualTo("SHOWDOWN");
-
-            hostSession.send("/app/" + roomId + "/ready", "");
-
-            awaitBroadcast(broadcasts, state -> isReadyGate(state)
+            setup.host().awaitPublicState(state -> isReadyGate(state)
                     && isReadyForNextHand(state, HOST_NAME)
                     && !isReadyForNextHand(state, OTHER_NAME));
 
-            long firstHandNumber = initialState.path("handNumber").asLong();
-            JsonNode nextHand = awaitBroadcast(broadcasts, state ->
+            long firstHandNumber = setup.initialState().path("handNumber").asLong();
+            JsonNode nextHand = setup.host().awaitPublicState(state ->
                     state.path("handNumber").asLong() > firstHandNumber && isFreshHand(state));
             assertThat(nextHand.path("handNumber").asLong()).isEqualTo(firstHandNumber + 1);
+            assertThat(nextHand.path("stateRevision").asLong())
+                    .isPositive()
+                    .isLessThan(readyGateState.path("stateRevision").asLong());
             assertThat(nextHand.path("pot").asInt()).isEqualTo(BLINDS_POT);
             assertThat(nextHand.path("serverTimeEpochMs").asLong())
                     .as("with one player unready the next hand must wait for the countdown deadline")
@@ -425,63 +375,78 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
 
         @Test
         @DisplayName("should reject a stray action after showdown and conserve total chips")
-        void givenShowdown_whenStrayActionSubmitted_thenRejectAndConserveChips() throws Exception {
-            String roomName = uniqueName("GhostActionRoom");
-            JsonNode hostData = createRoom(roomName, "GhostHost", 2);
-            String gameId = hostData.path("roomId").asString();
-            String hostToken = hostData.path("token").asString();
-            String guestToken = joinRoom(roomName, "GhostGuest").path("token").asString();
-            startGame(gameId, hostToken);
+        void givenShowdown_whenStrayActionSubmitted_thenRejectAndConserveChips() {
+            String roomName = uniqueRoomName("GhostActionRoom");
+            PlayerClient host = createPlayer(roomName, "GhostHost", 2);
+            String gameId = host.roomId();
+            PlayerClient guest = joinPlayer(roomName, "GhostGuest");
+            client.startGame(gameId, host.token());
 
-            WebSocketStompClient stompClient = createStompClient();
-            PlayerActor host = new PlayerActor("GhostHost", hostToken, connectSession(stompClient, hostToken));
-            PlayerActor guest = new PlayerActor("GhostGuest", guestToken, connectSession(stompClient, guestToken));
-            awaitActive(gameId, hostToken, "GhostHost", "GhostGuest");
-            List<PlayerFeedbackResponse> feedback = recordPrivateFeedback(host.session(), hostToken);
+            host.connect().subscribeGame().subscribePrivate();
+            guest.connect();
+            awaitActive(host, "GhostHost", "GhostGuest");
 
-            checkDownToShowdown(gameId, host, guest);
-            assertThat(feedback).as("legal check-down actions must not be rejected").isEmpty();
-            long revisionBeforeStray = readGameState(gameId, hostToken).path("stateRevision").asLong();
+            checkDownToShowdown(host, guest);
+            assertThat(host.feedback()).as("legal check-down actions must not be rejected").isEmpty();
+            long revisionBeforeStray = host.publicState().path("stateRevision").asLong();
 
-            host.session().send("/app/" + gameId + "/action", new PlayerActionRequest(PlayerAction.CHECK, 0));
+            host.sendAction("CHECK", 0);
 
-            PlayerFeedbackResponse error = await()
-                    .until(() -> feedback.stream().findFirst(), Optional::isPresent)
-                    .orElseThrow();
-            assertThat(error.type()).isEqualTo(PlayerFeedbackResponse.Type.ACTION_ERROR);
-            assertThat(error.code()).isEqualTo("HAND_COMPLETE");
-            assertThat(error.action()).isEqualTo(RejectedAction.CHECK);
-            assertThat(error.message()).isEqualTo("This hand is over. Wait for the next one.");
+            JsonNode error = host.awaitFeedback(fb -> "ACTION_ERROR".equals(fb.path("type").asString()));
+            assertThat(error.path("type").asString()).isEqualTo("ACTION_ERROR");
+            assertThat(error.path("code").asString()).isEqualTo("HAND_COMPLETE");
+            assertThat(error.path("action").asString()).isEqualTo("CHECK");
+            assertThat(error.path("message").asString()).isEqualTo("This hand is over. Wait for the next one.");
 
-            JsonNode showdownState = readGameState(gameId, hostToken);
+            JsonNode showdownState = host.publicState();
             assertThat(showdownState.path("phase").asString()).isEqualTo("SHOWDOWN");
             assertThat(showdownState.path("stateRevision").asLong()).isEqualTo(revisionBeforeStray);
-            int sumChips = 0;
-            for (JsonNode player : showdownState.path("players")) {
-                sumChips += player.path("chips").asInt();
-            }
-            assertThat(sumChips + showdownState.path("pot").asInt()).isEqualTo(TOTAL_CHIPS);
-            assertThat(feedback).containsExactly(error);
+            assertThat(totalChipsAndPot(showdownState)).isEqualTo(TOTAL_CHIPS);
+            assertThat(host.feedback()).containsExactly(error);
         }
     }
 
-    private void awaitActive(String gameId, String viewerToken, String... playerNames) {
+    private ReadyGateSetup enterReadyGate(String roomPrefix) {
+        String roomName = uniqueRoomName(roomPrefix);
+        PlayerClient host = createPlayer(roomName, HOST_NAME, 6);
+        String roomId = host.roomId();
+        PlayerClient other = joinPlayer(roomName, OTHER_NAME);
+
+        host.connect().subscribeGameBeforeStart();
+        other.connect();
+
+        client.startGame(roomId, host.token());
+
+        JsonNode initialState = host.awaitPublicState(GameplayLifecycleE2E::isFreshHand);
+        awaitActive(host, HOST_NAME, OTHER_NAME);
+        PlayerClient actingPlayer = HOST_NAME.equals(host.publicState().path("currentPlayerName").asString())
+                ? host
+                : other;
+        actingPlayer.sendAction("FOLD", 0);
+
+        JsonNode readyGateState = host.awaitPublicState(GameplayLifecycleE2E::isReadyGate);
+        assertThat(readyGateState.path("phase").asString()).isEqualTo("SHOWDOWN");
+        return new ReadyGateSetup(host, other, initialState, readyGateState);
+    }
+
+    private void awaitActive(PlayerClient observer, String... playerNames) {
         for (String playerName : playerNames) {
-            awaitPlayerStatus(gameId, viewerToken, playerName, "ACTIVE");
+            observer.awaitPlayerStatus(playerName, "ACTIVE");
         }
     }
 
     // Heads-up check-down: the CALL settles pre-flop, then every street takes two CHECKs; each step must
     // move the state forward to the phase listed, and the last one waits for the ready countdown to open.
-    private void checkDownToShowdown(String gameId, PlayerActor host, PlayerActor guest) {
+    private void checkDownToShowdown(PlayerClient host, PlayerClient guest) {
         String[] phaseAfterStep = {"PRE_FLOP", "FLOP", "FLOP", "TURN", "TURN", "RIVER", "RIVER", "SHOWDOWN"};
         for (int step = 0; step < phaseAfterStep.length; step++) {
             String expectedPhase = phaseAfterStep[step];
             boolean showdownStep = step == phaseAfterStep.length - 1;
-            PlayerAction action = step == 0 ? PlayerAction.CALL : PlayerAction.CHECK;
+            String action = step == 0 ? "CALL" : "CHECK";
             performActionByCurrentPlayer(
-                    gameId,
-                    new PlayerActionRequest(action, 0),
+                    host,
+                    action,
+                    0,
                     host,
                     guest,
                     state -> expectedPhase.equals(state.path("phase").asString())
@@ -499,5 +464,12 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
 
     private static boolean isReadyForNextHand(JsonNode state, String playerName) {
         return findPlayer(state, playerName).path("isReadyForNextHand").asBoolean();
+    }
+
+    private record ReadyGateSetup(
+            PlayerClient host,
+            PlayerClient other,
+            JsonNode initialState,
+            JsonNode readyGateState) {
     }
 }

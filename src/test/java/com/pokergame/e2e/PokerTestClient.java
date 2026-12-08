@@ -1,5 +1,6 @@
 package com.pokergame.e2e;
 
+import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URI;
@@ -10,15 +11,20 @@ import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.awaitility.Awaitility;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompDecoder;
@@ -33,13 +39,17 @@ import tools.jackson.databind.ObjectMapper;
  */
 final class PokerTestClient implements AutoCloseable {
 
+    static final String PRIVATE_QUEUE = "/user/queue/private";
+
     private static final String FRONTEND_ORIGIN = "http://localhost:5173";
+    private static final int MAX_ROOM_NAME_LENGTH = 50;
+    private static final int ROOM_SUFFIX_LENGTH = 12;
+    private static final ObjectMapper SHARED_MAPPER = new ObjectMapper();
 
     private final int port;
     private final Duration timeout;
     private final String baseUrl;
     private final HttpClient httpClient;
-    private final ObjectMapper objectMapper = new ObjectMapper();
     private final List<StompConnection> openConnections = new CopyOnWriteArrayList<>();
 
     /**
@@ -49,6 +59,7 @@ final class PokerTestClient implements AutoCloseable {
      * @param timeout connect, request, and Awaitility wait timeout
      */
     PokerTestClient(int port, Duration timeout) {
+        requireNonNull(timeout, "timeout must not be null");
         this.port = port;
         this.timeout = timeout;
         this.baseUrl = "http://localhost:" + port;
@@ -59,6 +70,70 @@ final class PokerTestClient implements AutoCloseable {
     }
 
     /**
+     * Generates a unique room name with a random suffix within the server's 50-character cap.
+     *
+     * @param prefix readable room-name prefix
+     * @return unique room name
+     */
+    static String uniqueRoomName(String prefix) {
+        requireNonNull(prefix, "prefix must not be null");
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, ROOM_SUFFIX_LENGTH);
+        String name = prefix + "-" + suffix;
+        assertThat(name.length())
+                .as("Generated room name '%s' must not exceed %d characters", name, MAX_ROOM_NAME_LENGTH)
+                .isLessThanOrEqualTo(MAX_ROOM_NAME_LENGTH);
+        return name;
+    }
+
+    /**
+     * Base64URL-decodes a JWT payload and extracts {@code sub}, {@code roomId}, and {@code membershipId}.
+     *
+     * @param token signed JWT string
+     * @return decoded token claims
+     */
+    static TokenClaims decodeToken(String token) {
+        requireNonNull(token, "token must not be null");
+        String[] parts = token.split("\\.");
+        assertThat(parts).as("JWT must contain header, payload, and signature").hasSize(3);
+        String payloadJson = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+        JsonNode payload = SHARED_MAPPER.readTree(payloadJson);
+        String playerName = payload.path("sub").asString();
+        String roomId = payload.path("roomId").asString();
+        String membershipId = payload.path("membershipId").asString();
+        assertThat(playerName).as("JWT sub claim must not be blank").isNotBlank();
+        assertThat(roomId).as("JWT roomId claim must not be blank").isNotBlank();
+        assertThat(membershipId).as("JWT membershipId claim must not be blank").isNotBlank();
+        return new TokenClaims(playerName, roomId, membershipId);
+    }
+
+    /**
+     * Attempts to parse {@code body} as JSON, returning empty when blank or unparseable.
+     *
+     * @param body raw UTF-8 body text
+     * @return parsed JSON node if valid
+     */
+    static Optional<JsonNode> parseJson(String body) {
+        if (body == null || body.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(SHARED_MAPPER.readTree(body));
+        } catch (RuntimeException ex) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Reports whether a JSON field is absent or JSON {@code null}.
+     *
+     * @param node field node returned by {@code path(...)}
+     * @return {@code true} when missing or {@code null}
+     */
+    static boolean isAbsent(JsonNode node) {
+        return node == null || node.isMissingNode() || node.isNull();
+    }
+
+    /**
      * Creates a 2-player room through {@code POST /api/room/create}.
      *
      * @param roomName   unique room display name
@@ -66,13 +141,52 @@ final class PokerTestClient implements AutoCloseable {
      * @return parsed {@code TokenResponse} JSON
      */
     JsonNode createRoom(String roomName, String playerName) {
-        return postJson("/api/room/create", Map.of(
+        return createRoom(roomName, playerName, 2);
+    }
+
+    /**
+     * Creates a room through {@code POST /api/room/create} with the requested seat count.
+     *
+     * @param roomName   unique room display name
+     * @param playerName host player name
+     * @param maxPlayers maximum player count
+     * @return parsed {@code TokenResponse} JSON
+     */
+    JsonNode createRoom(String roomName, String playerName, int maxPlayers) {
+        HttpResult result = createRoomRaw(roomName, playerName, maxPlayers);
+        assertThat(result.statusCode()).isEqualTo(200);
+        JsonNode json = result.json();
+        assertThat(json.path("roomId").asString()).isNotBlank();
+        assertThat(json.path("token").asString()).isNotBlank();
+        return json;
+    }
+
+    /**
+     * Sends {@code POST /api/room/create} with default blinds/buy-in and returns the raw HTTP result.
+     *
+     * @param roomName   room display name
+     * @param playerName host player name
+     * @param maxPlayers maximum player count
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult createRoomRaw(String roomName, String playerName, int maxPlayers) {
+        return createRoomRaw(Map.of(
                 "roomName", roomName,
                 "playerName", playerName,
-                "maxPlayers", 2,
+                "maxPlayers", maxPlayers,
                 "smallBlind", 10,
                 "bigBlind", 20,
                 "buyIn", 1000));
+    }
+
+    /**
+     * Sends {@code POST /api/room/create} with a custom request body and returns the raw HTTP result.
+     *
+     * @param body JSON request fields
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult createRoomRaw(Map<String, Object> body) {
+        return postJsonRaw("/api/room/create", body);
     }
 
     /**
@@ -80,11 +194,42 @@ final class PokerTestClient implements AutoCloseable {
      *
      * @param roomName   room display name
      * @param playerName joining player name
+     * @return parsed {@code TokenResponse} JSON
      */
-    void joinRoom(String roomName, String playerName) {
-        postJson("/api/room/join", Map.of(
-                "roomName", roomName,
-                "playerName", playerName));
+    JsonNode joinRoom(String roomName, String playerName) {
+        HttpResult result = joinRoomRaw(roomName, playerName);
+        assertThat(result.statusCode()).isEqualTo(200);
+        JsonNode json = result.json();
+        assertThat(json.path("roomId").asString()).isNotBlank();
+        assertThat(json.path("token").asString()).isNotBlank();
+        assertThat(json.path("playerName").asString()).isEqualTo(playerName);
+        return json;
+    }
+
+    /**
+     * Sends {@code POST /api/room/join} without a password and returns the raw HTTP result.
+     *
+     * @param roomName   room display name
+     * @param playerName joining player name
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult joinRoomRaw(String roomName, String playerName) {
+        return joinRoomRaw(roomName, playerName, null);
+    }
+
+    /**
+     * Sends {@code POST /api/room/join} with an optional password and returns the raw HTTP result.
+     *
+     * @param roomName   room display name
+     * @param playerName joining player name
+     * @param password   optional room password, or {@code null} to omit
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult joinRoomRaw(String roomName, String playerName, String password) {
+        Map<String, Object> body = password == null
+                ? Map.of("roomName", roomName, "playerName", playerName)
+                : Map.of("roomName", roomName, "playerName", playerName, "password", password);
+        return postJsonRaw("/api/room/join", body);
     }
 
     /**
@@ -94,13 +239,163 @@ final class PokerTestClient implements AutoCloseable {
      * @param hostToken host bearer token
      */
     void startGame(String roomId, String hostToken) {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/room/" + roomId + "/start-game"))
-                .timeout(timeout)
-                .header("Authorization", "Bearer " + hostToken)
-                .POST(HttpRequest.BodyPublishers.noBody())
-                .build();
-        HttpResponse<String> response = sendHttp(request);
-        assertThat(response.statusCode()).isEqualTo(204);
+        HttpResult result = startGameRaw(roomId, hostToken);
+        assertThat(result.statusCode()).isEqualTo(204);
+    }
+
+    /**
+     * Sends {@code POST /api/room/{roomId}/start-game} and returns the raw HTTP result.
+     *
+     * @param roomId room identifier
+     * @param token  bearer token
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult startGameRaw(String roomId, String token) {
+        return postEmptyRaw("/api/room/" + roomId + "/start-game", token);
+    }
+
+    /**
+     * Leaves {@code roomId} through {@code POST /api/room/{roomId}/leave}, asserting {@code 204}.
+     *
+     * @param roomId room identifier
+     * @param token  member bearer token
+     * @return {@code 204}
+     */
+    int leaveRoom(String roomId, String token) {
+        HttpResult result = leaveRoomRaw(roomId, token);
+        assertThat(result.statusCode()).isEqualTo(204);
+        return result.statusCode();
+    }
+
+    /**
+     * Sends {@code POST /api/room/{roomId}/leave} and returns the raw HTTP result.
+     *
+     * @param roomId room identifier
+     * @param token  bearer token
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult leaveRoomRaw(String roomId, String token) {
+        return postEmptyRaw("/api/room/" + roomId + "/leave", token);
+    }
+
+    /**
+     * Fetches {@code GET /api/room/{roomId}} and asserts {@code 200}.
+     *
+     * @param roomId room identifier
+     * @param token  member bearer token
+     * @return parsed {@code RoomDataResponse} JSON
+     */
+    JsonNode getRoom(String roomId, String token) {
+        HttpResult result = getRoomRaw(roomId, token);
+        assertThat(result.statusCode()).isEqualTo(200);
+        return result.json();
+    }
+
+    /**
+     * Sends {@code GET /api/room/{roomId}} and returns the raw HTTP result.
+     *
+     * @param roomId room identifier
+     * @param token  bearer token
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult getRoomRaw(String roomId, String token) {
+        return getRaw("/api/room/" + roomId, token);
+    }
+
+    /**
+     * Fetches {@code GET /api/game/{gameId}/state} and asserts {@code 200}.
+     *
+     * @param gameId game identifier
+     * @param token  player bearer token
+     * @return parsed {@code PublicGameStateResponse} JSON
+     */
+    JsonNode getGameState(String gameId, String token) {
+        HttpResult result = getGameStateRaw(gameId, token);
+        assertThat(result.statusCode()).isEqualTo(200);
+        return result.json();
+    }
+
+    /**
+     * Sends {@code GET /api/game/{gameId}/state} and returns the raw HTTP result.
+     *
+     * @param gameId game identifier
+     * @param token  bearer token
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult getGameStateRaw(String gameId, String token) {
+        return getRaw("/api/game/" + gameId + "/state", token);
+    }
+
+    /**
+     * Fetches {@code GET /api/game/{gameId}/private-state} and asserts {@code 200}.
+     *
+     * @param gameId game identifier
+     * @param token  player bearer token
+     * @return parsed {@code PrivatePlayerState} JSON
+     */
+    JsonNode getPrivateState(String gameId, String token) {
+        HttpResult result = getPrivateStateRaw(gameId, token);
+        assertThat(result.statusCode()).isEqualTo(200);
+        return result.json();
+    }
+
+    /**
+     * Sends {@code GET /api/game/{gameId}/private-state} and returns the raw HTTP result.
+     *
+     * @param gameId game identifier
+     * @param token  bearer token
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult getPrivateStateRaw(String gameId, String token) {
+        return getRaw("/api/game/" + gameId + "/private-state", token);
+    }
+
+    /**
+     * Fetches {@code GET /api/game/{gameId}/review} and asserts {@code 200}.
+     *
+     * @param gameId game identifier
+     * @param token  player bearer token
+     * @return parsed {@code PublicGameStateResponse} JSON
+     */
+    JsonNode getGameReview(String gameId, String token) {
+        HttpResult result = getGameReviewRaw(gameId, token);
+        assertThat(result.statusCode()).isEqualTo(200);
+        return result.json();
+    }
+
+    /**
+     * Sends {@code GET /api/game/{gameId}/review} and returns the raw HTTP result.
+     *
+     * @param gameId game identifier
+     * @param token  bearer token
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult getGameReviewRaw(String gameId, String token) {
+        return getRaw("/api/game/" + gameId + "/review", token);
+    }
+
+    /**
+     * Claims a win through {@code POST /api/game/{gameId}/claim-win} and asserts {@code 200}.
+     *
+     * @param gameId game identifier
+     * @param token  player bearer token
+     * @return parsed final {@code PublicGameStateResponse} JSON
+     */
+    JsonNode claimWin(String gameId, String token) {
+        HttpResult result = claimWinRaw(gameId, token);
+        assertThat(result.statusCode()).isEqualTo(200);
+        return result.json();
+    }
+
+    /**
+     * Sends {@code POST /api/game/{gameId}/claim-win} and returns the raw HTTP result.
+     *
+     * @param gameId game identifier
+     * @param token  bearer token
+     * @return raw HTTP status, content type, and body
+     */
+    HttpResult claimWinRaw(String gameId, String token) {
+        return postEmptyRaw("/api/game/" + gameId + "/claim-win", token);
     }
 
     /**
@@ -110,10 +405,44 @@ final class PokerTestClient implements AutoCloseable {
      * @return connected STOMP session tracked for teardown
      */
     StompConnection connect(String token) {
-        StompConnection connection = StompConnection.open(httpClient, port, timeout, token, objectMapper);
+        return connect(token, null);
+    }
+
+    /**
+     * Opens a raw WebSocket STOMP connection, delivers inbound frames to {@code frameListener},
+     * sends {@code CONNECT}, and awaits {@code CONNECTED}.
+     *
+     * @param token         player bearer token
+     * @param frameListener optional callback invoked for every non-heartbeat server frame
+     * @return connected STOMP session tracked for teardown
+     */
+    StompConnection connect(String token, Consumer<StompFrame> frameListener) {
+        StompConnection connection = StompConnection.open(
+                httpClient, port, timeout, token, frameListener);
         openConnections.add(connection);
-        Awaitility.await().atMost(timeout).until(() -> !connection.framesOf(StompCommand.CONNECTED).isEmpty());
+        Awaitility.await().atMost(timeout).until(() ->
+                !connection.framesOf(StompCommand.CONNECTED).isEmpty()
+                        || !connection.framesOf(StompCommand.ERROR).isEmpty()
+                        || connection.isClosed());
+        assertThat(connection.framesOf(StompCommand.ERROR))
+                .as("STOMP CONNECT must not receive an ERROR frame")
+                .isEmpty();
+        assertThat(connection.framesOf(StompCommand.CONNECTED))
+                .as("STOMP CONNECT must receive CONNECTED")
+                .isNotEmpty();
         return connection;
+    }
+
+    /**
+     * Returns all unexpected STOMP {@code ERROR} frames and transport errors recorded across open
+     * or previously opened connections prior to intentional teardown.
+     *
+     * @return copy of recorded unexpected errors
+     */
+    List<String> unexpectedErrors() {
+        return openConnections.stream()
+                .flatMap(conn -> conn.unexpectedErrors().stream())
+                .toList();
     }
 
     /**
@@ -128,17 +457,39 @@ final class PokerTestClient implements AutoCloseable {
         httpClient.close();
     }
 
-    private JsonNode postJson(String path, Map<String, Object> body) {
-        String payload = objectMapper.writeValueAsString(body);
+    private HttpResult postJsonRaw(String path, Map<String, Object> body) {
+        String payload = SHARED_MAPPER.writeValueAsString(body);
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
                 .timeout(timeout)
-                .header("Content-Type", "application/json")
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
                 .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
                 .build();
-        HttpResponse<String> response = sendHttp(request);
-        assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.body()).isNotBlank();
-        return objectMapper.readTree(response.body());
+        return toHttpResult(sendHttp(request));
+    }
+
+    private HttpResult postEmptyRaw(String path, String token) {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .timeout(timeout)
+                .POST(HttpRequest.BodyPublishers.noBody());
+        if (token != null) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+        return toHttpResult(sendHttp(builder.build()));
+    }
+
+    private HttpResult getRaw(String path, String token) {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .timeout(timeout)
+                .GET();
+        if (token != null) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+        return toHttpResult(sendHttp(builder.build()));
+    }
+
+    private HttpResult toHttpResult(HttpResponse<String> response) {
+        String contentType = response.headers().firstValue("Content-Type").orElse(null);
+        return new HttpResult(response.statusCode(), contentType, response.body());
     }
 
     private HttpResponse<String> sendHttp(HttpRequest request) {
@@ -149,6 +500,52 @@ final class PokerTestClient implements AutoCloseable {
             throw new IllegalStateException("Interrupted during HTTP request to " + request.uri(), ex);
         } catch (Exception ex) {
             throw new IllegalStateException("HTTP request failed for " + request.uri(), ex);
+        }
+    }
+
+    /**
+     * Decoded JWT claims read directly from a token payload.
+     *
+     * @param playerName   subject ({@code sub}) claim
+     * @param roomId       bound room ID ({@code roomId}) claim
+     * @param membershipId bound membership ID ({@code membershipId}) claim
+     */
+    record TokenClaims(String playerName, String roomId, String membershipId) {
+    }
+
+    /**
+     * Raw HTTP response returned by black-box test calls.
+     *
+     * @param statusCode  HTTP status code
+     * @param contentType response {@code Content-Type} header, or {@code null} when absent
+     * @param body        UTF-8 response body
+     */
+    record HttpResult(int statusCode, String contentType, String body) {
+
+        /**
+         * Parses the response body as JSON after asserting it is non-blank.
+         *
+         * @return parsed JSON tree
+         */
+        JsonNode json() {
+            assertThat(body).isNotBlank();
+            return SHARED_MAPPER.readTree(body);
+        }
+
+        /**
+         * Asserts that this response is an RFC 9457 {@code ProblemDetail} with the expected status and detail.
+         *
+         * @param expectedStatus expected HTTP status
+         * @param expectedDetail expected {@code $.detail} text
+         */
+        void assertProblem(HttpStatus expectedStatus, String expectedDetail) {
+            assertThat(statusCode).isEqualTo(expectedStatus.value());
+            assertThat(contentType).isNotNull();
+            assertThat(contentType).startsWith(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+            JsonNode problem = json();
+            assertThat(problem.path("status").asInt()).isEqualTo(expectedStatus.value());
+            assertThat(problem.path("title").asString()).isEqualTo(expectedStatus.getReasonPhrase());
+            assertThat(problem.path("detail").asString()).isEqualTo(expectedDetail);
         }
     }
 
@@ -170,19 +567,21 @@ final class PokerTestClient implements AutoCloseable {
         private static final byte[] EMPTY_PAYLOAD = new byte[0];
 
         private final Duration timeout;
-        private final ObjectMapper objectMapper;
+        private final Consumer<StompFrame> frameListener;
         private final StompEncoder encoder = new StompEncoder();
         private final StompDecoder decoder = new StompDecoder();
         private final List<StompFrame> frames = new CopyOnWriteArrayList<>();
         private final List<Throwable> transportErrors = new CopyOnWriteArrayList<>();
+        private final List<String> unexpectedErrors = new CopyOnWriteArrayList<>();
         private final AtomicBoolean closed = new AtomicBoolean();
         private final AtomicBoolean closing = new AtomicBoolean();
+        private final Object sendLock = new Object();
         private final StringBuilder textBuffer = new StringBuilder();
         private volatile WebSocket webSocket;
 
-        private StompConnection(Duration timeout, ObjectMapper objectMapper) {
+        private StompConnection(Duration timeout, Consumer<StompFrame> frameListener) {
             this.timeout = timeout;
-            this.objectMapper = objectMapper;
+            this.frameListener = frameListener;
         }
 
         private static StompConnection open(
@@ -190,8 +589,8 @@ final class PokerTestClient implements AutoCloseable {
                 int port,
                 Duration timeout,
                 String token,
-                ObjectMapper objectMapper) {
-            StompConnection conn = new StompConnection(timeout, objectMapper);
+                Consumer<StompFrame> frameListener) {
+            StompConnection conn = new StompConnection(timeout, frameListener);
             URI uri = URI.create("ws://localhost:" + port + "/ws");
             try {
                 conn.webSocket = httpClient.newWebSocketBuilder()
@@ -229,6 +628,29 @@ final class PokerTestClient implements AutoCloseable {
         }
 
         /**
+         * Sends a {@code SUBSCRIBE} frame with a required {@code receipt} header and waits until the
+         * server confirms the subscription with exactly one matching {@code RECEIPT}.
+         *
+         * @param subscriptionId STOMP subscription {@code id} header
+         * @param destination    target destination
+         * @param receiptId      non-null {@code receipt} header value
+         */
+        void subscribeAndAwaitReceipt(String subscriptionId, String destination, String receiptId) {
+            requireNonNull(receiptId, "receiptId must not be null");
+            subscribe(subscriptionId, destination, receiptId);
+            Awaitility.await().atMost(timeout).until(() ->
+                    !receiptsFor(receiptId).isEmpty()
+                            || !framesOf(StompCommand.ERROR).isEmpty()
+                            || isClosed());
+            assertThat(framesOf(StompCommand.ERROR))
+                    .as("SUBSCRIBE to %s must not receive ERROR", destination)
+                    .isEmpty();
+            assertThat(receiptsFor(receiptId))
+                    .as("SUBSCRIBE to %s must receive exactly one RECEIPT", destination)
+                    .hasSize(1);
+        }
+
+        /**
          * Sends an empty-payload {@code SEND} frame to {@code destination}.
          *
          * @param destination target STOMP destination
@@ -238,6 +660,20 @@ final class PokerTestClient implements AutoCloseable {
             accessor.setDestination(destination);
             accessor.setContentType(MimeTypeUtils.APPLICATION_JSON);
             sendFrame(accessor, EMPTY_PAYLOAD);
+        }
+
+        /**
+         * Sends a JSON-serialized {@code SEND} frame to {@code destination}.
+         *
+         * @param destination target STOMP destination
+         * @param body        JSON-serializable payload
+         */
+        void sendJson(String destination, Object body) {
+            StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SEND);
+            accessor.setDestination(destination);
+            accessor.setContentType(MimeTypeUtils.APPLICATION_JSON);
+            byte[] payload = SHARED_MAPPER.writeValueAsString(body).getBytes(StandardCharsets.UTF_8);
+            sendFrame(accessor, payload);
         }
 
         /**
@@ -287,22 +723,16 @@ final class PokerTestClient implements AutoCloseable {
             return false;
         }
 
-        /**
-         * Reports whether the underlying WebSocket session has closed or failed.
-         *
-         * @return {@code true} after close or transport error
-         */
         boolean isClosed() {
             return closed.get();
         }
 
-        /**
-         * Returns unexpected transport errors observed prior to intentional teardown.
-         *
-         * @return copy of recorded transport errors
-         */
         List<Throwable> transportErrors() {
             return List.copyOf(transportErrors);
+        }
+
+        List<String> unexpectedErrors() {
+            return List.copyOf(unexpectedErrors);
         }
 
         /**
@@ -343,24 +773,15 @@ final class PokerTestClient implements AutoCloseable {
         private void sendFrame(StompHeaderAccessor accessor, byte[] payload) {
             byte[] encoded = encoder.encode(accessor.getMessageHeaders(), payload);
             String frameText = new String(encoded, StandardCharsets.UTF_8);
-            try {
-                webSocket.sendText(frameText, true).get(timeout.toSeconds(), TimeUnit.SECONDS);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while sending STOMP frame " + accessor.getCommand(), ex);
-            } catch (Exception ex) {
-                throw new IllegalStateException("Failed to send STOMP frame " + accessor.getCommand(), ex);
-            }
-        }
-
-        private Optional<JsonNode> parseJson(String body) {
-            if (body == null || body.isBlank()) {
-                return Optional.empty();
-            }
-            try {
-                return Optional.of(objectMapper.readTree(body));
-            } catch (Exception ex) {
-                return Optional.empty();
+            synchronized (sendLock) {
+                try {
+                    webSocket.sendText(frameText, true).get(timeout.toSeconds(), TimeUnit.SECONDS);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Interrupted while sending STOMP frame " + accessor.getCommand(), ex);
+                } catch (Exception ex) {
+                    throw new IllegalStateException("Failed to send STOMP frame " + accessor.getCommand(), ex);
+                }
             }
         }
 
@@ -385,7 +806,15 @@ final class PokerTestClient implements AutoCloseable {
                             continue;
                         }
                         String body = new String(msg.getPayload(), StandardCharsets.UTF_8);
-                        frames.add(new StompFrame(accessor.getCommand(), accessor, body));
+                        StompFrame frame = new StompFrame(accessor.getCommand(), accessor, body);
+                        frames.add(frame);
+                        if (StompCommand.ERROR.equals(frame.command()) && !closing.get()) {
+                            unexpectedErrors.add("STOMP ERROR frame: "
+                                    + accessor.getMessage() + " body=" + body);
+                        }
+                        if (frameListener != null) {
+                            frameListener.accept(frame);
+                        }
                     }
                 }
                 socket.request(1);
@@ -402,6 +831,7 @@ final class PokerTestClient implements AutoCloseable {
             public void onError(WebSocket socket, Throwable error) {
                 if (!closing.get()) {
                     transportErrors.add(error);
+                    unexpectedErrors.add("WebSocket transport error: " + error);
                 }
                 closed.set(true);
             }

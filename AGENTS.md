@@ -1,5 +1,7 @@
 # AGENTS.md
 
+> **Redesign branch:** [docs/redesign.md](docs/redesign.md) is the working plan for this branch and overrides `AGENTS.md`, `docs/ai/PROJECT.md`, `CODING_STANDARDS.md`, and the ADRs where they conflict until step 9 updates those documents.
+
 Canonical architecture and domain invariants live in [docs/ai/PROJECT.md](docs/ai/PROJECT.md). Read it before modifying code, then consult the relevant [ADRs](docs/adr/) for architecture changes. Use source and configuration for exact behavior.
 
 ## Build, Test, And Context
