@@ -13,6 +13,9 @@ The player who created the room (or inherited host status) and is allowed to sta
 **Player**:
 A room/game participant whose authenticated identity is player name plus room ID.
 
+**Member**:
+A player who currently belongs to a room. A player becomes a member when they join, and stops being one when they leave, are removed (for example when their disconnect grace runs out), or the room closes. Rejoining starts a new membership with a new `membershipId`. A player whose membership ends during a game still appears in that game's results and final roster.
+
 **membershipId**:
 A unique pass generated each time a player joins a room and embedded in their JWT token; if a player leaves and rejoins, their old token's `membershipId` no longer matches and is rejected.
 
