@@ -17,7 +17,7 @@ Canonical architecture and domain invariants live in [docs/ai/PROJECT.md](docs/a
 ## Behavioral Tests
 
 - For bug fixes and game-rule changes, write a meaningful failing behavioral regression test first, confirm the intended failure, implement the fix, then confirm it passes.
-- Before a refactor, add characterization or regression coverage to the existing test file for that behaviour (see [Test Files](CODING_STANDARDS.md#test-files)), not a new file. When you extract logic, move its tests with it. Delete temporary differential or characterization scaffolding before committing.
+- Before a refactor, add characterization or regression coverage to the existing test file for that behaviour (see [Test Files](CODING_STANDARDS.md#test-files)), not a new file. When you extract logic into a package-private helper, its tests stay in the public class's test file; move them only when the logic becomes a new public class. Delete temporary differential or characterization scaffolding before committing.
 - Never weaken assertions, delete tests, or change acceptance criteria to claim completion.
 
 ## Git And Working Tree
