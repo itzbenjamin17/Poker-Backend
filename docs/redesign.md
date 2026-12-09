@@ -581,7 +581,7 @@ Run Maven checks as described in `AGENTS.md` (logs in `.scratch/`).
   - Change `logging.level.com.pokergame.config=${LOG_LEVEL_WEBSOCKET:INFO}` to `logging.level.com.pokergame.web.socket`, keeping `LOG_LEVEL_WEBSOCKET`. Add `server.shutdown=graceful`.
   - One `switch` over `RejectionCode` turns each refusal into today's response: HTTP status and `ProblemDetail` for REST, feedback `code` and `action` for STOMP. `POST /api/room/join` charges the join-password counter only for `WRONG_PASSWORD`. It must match step 1's refusal mapping table line for line.
   - The STOMP auth interceptor keeps authentication and the destination whitelist, and calls `runtime.checkMember` on `CONNECT`, `SUBSCRIBE` and `SEND`.
-  - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it. It is not on `dev` and step 2 deletes it, so read it from this branch's history: `git show <step-1 receipt commit>:src/main/java/com/pokergame/config/SubscribeReceiptInterceptor.java`.
+  - Rebuild the subscribe-receipt interceptor from step 1. The referee waits for receipts, so it fails without it. It is not on `dev` and step 2 deletes it, so read it from this branch's history: `git show f3dadc6:src/main/java/com/pokergame/config/SubscribeReceiptInterceptor.java`.
   - Move `RecoveryTrafficGate` here, always created, reading `runtime`'s "recovery finished" flag.
   - Implement `RoomPublisher` (STOMP sending, private messages routed by `playerName:roomId:membershipId`, no room message for a `RoomClosed` without a reason, rate-limit bucket cleanup).
   - Recreate `PasswordEncoder` from `dev`. (The scheduler setup is step 7, the `Clock` and timing settings step 6, the persistence switch step 5.)
