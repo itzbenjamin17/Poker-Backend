@@ -114,6 +114,7 @@ record Room(String roomId, RoomConfig config, List<Member> members, String host,
 }
 ```
 
+- **Room settings.** `RoomSettings` holds what the creator chose: room name, player cap, blinds, buy-in and the hashed password. Its constructor checks only that the parts are present, so `web` can always build one. `RoomConfig` is `RoomSettings` plus `createdAt`. `CreateRoom` carries `roomId`, the host's name and `membershipId`, and a `RoomSettings`. `Room.create` is the one place that refuses settings that break a game rule (`INVALID_ROOM_SETTINGS`); the `RoomConfig` constructor repeats that check only as a last defence.
 - Every field is a record, an enum, a primitive, a `String`, an `Instant`, an `Optional` of one of these, or an unmodifiable collection. A unit test checks this for every record in `room`.
 - **Redacted `toString()`.** A record prints every field by default, so any record holding a password hash, hole cards or deck cards overrides `toString()` to hide them. A unit test checks that those values never appear in `toString()`.
 - A deal returns the card and a new `Deck` whose next-card position has moved forward by one. The shuffled list is shared, never copied:
@@ -225,7 +226,7 @@ private void apply(String roomId, Room before, Applied applied, Instant now) {
 }
 
 // What web calls. Each returns Result<T>: Ok(T) or Rejected. None of them hands web a Room.
-public Result<CreatedRoom> create(RoomConfig config, String hostName);   // web builds RoomConfig, with the password already hashed
+public Result<CreatedRoom> create(RoomSettings settings, String hostName);   // web builds RoomSettings, with the password already hashed
 public Optional<String> findRoomId(String roomName);             // name index, no room lock
 public Result<Joined> join(String roomId, String playerName, Predicate<String> passwordMatches);
 public Result<Submitted> submit(String roomId, Caller.Player caller, RoomCommand command);
