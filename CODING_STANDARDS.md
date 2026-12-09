@@ -49,7 +49,7 @@ Reviewers enforce these standards on every change. System architecture and runti
 If a test needs any of these, fix the module shape rather than the test:
 
 - Mocking any `com.pokergame` class. Fakes are allowed only for outbound adapters: the WAL store, room publisher, room timers, clock, and `DeckSource`.
-- `ReflectionTestUtils` and `setAccessible`.
+- Reflection in test code: `java.lang.reflect`, `ReflectionTestUtils` and `setAccessible`.
 - Mockito `verify(...)` to check which calls were made; assert outcomes, views, sent messages, and running timers instead.
 - Room-lock code in tests, except in the lock classes' own unit test.
 - Testing a module's package-private helpers directly, except pure stateless maths inside `room` (`HandEvaluator`, `PotCalculator`, `ShowdownResolver`).
@@ -77,6 +77,7 @@ If a test needs any of these, fix the module shape rather than the test:
 ### Test Hygiene
 
 - Keep `@Tag` aligned with the class suffix and keep tests distinct without duplicates.
+- Name test methods `given<State>_when<Action>_then<Result>` (for example `givenFullRoom_whenJoining_thenRoomFull`): one behaviour per test, no `test` prefix.
 - Use Awaitility or state conditions instead of timing sleeps, and clean up threads, sockets, and Spring contexts.
 
 ## Logging
