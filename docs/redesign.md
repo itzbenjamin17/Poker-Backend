@@ -354,6 +354,8 @@ These rules go into `CODING_STANDARDS.md#tests`.
 
 If a test needs any of these, the module is the wrong shape. Fix the design, not the test.
 
+Test file names and layout follow [`CODING_STANDARDS.md#test-files`](../CODING_STANDARDS.md#test-files).
+
 ### Referee E2E suite
 
 #### Why it exists

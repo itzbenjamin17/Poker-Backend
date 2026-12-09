@@ -53,6 +53,15 @@ If a test needs any of these, fix the module shape rather than the test:
 - Room-lock code in tests, except in the lock classes' own unit test.
 - Testing a module's package-private helpers directly, except pure stateless maths inside `room` (`HandEvaluator`, `PotCalculator`, `ShowdownResolver`).
 
+### Test Files
+
+- Name a unit or integration test file after the public class it drives: `<Class>Test` or `<Class>IT`, in the same package.
+- When one public class covers many behaviours, split its tests by behaviour area into `<Class><Area>Test` files. Each file still calls only that class's public methods.
+- Do not give a package-private helper its own test file; test it through the public class that uses it. The exceptions are the maths classes the Banned list allows to be tested directly; each gets one `<Class>Test`.
+- A module may also have guard tests that check a property of the whole module (for example, that its state cannot change, or that secrets never appear in `toString()`), named after that property.
+- Test support classes are limited to fakes for outbound adapters and one sample-data class per module.
+- Add a new test file only for a new public class or a new behaviour area. Otherwise add the case to the existing file for that behaviour.
+
 ### E2E Rules
 
 - Keep E2E tests in `src/test/java/com/pokergame/e2e/`, named `*E2E.java`, each annotated with `@Tag("e2e")`.
