@@ -16,6 +16,7 @@ import com.pokergame.room.RoomCommand.ServerRestarted;
 import com.pokergame.room.RoomCommand.StartGame;
 import com.pokergame.room.RoomCommand.TimerFired;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -91,11 +92,7 @@ public record Room(
         });
     }
 
-    /**
-     * Creates a lobby with the host as first member, and starts the
-     * lobby-inactivity and host disconnect-grace deadlines. Returns
-     * {@link Rejected} if the settings break a game rule.
-     */
+    /** Creates a lobby with the host as its first member. */
     public static Outcome create(CreateRoom command, Instant now, RoomTimings timings) {
         requireNonNull(command, "command must not be null");
         requireNonNull(now, "now must not be null");
@@ -118,25 +115,65 @@ public record Room(
     }
 
     /**
-     * Applies a command and returns the next room, or a {@link Rejected} refusal;
-     * 
+     * Applies a command and returns the next room or a refusal; the game's {@code stateRevision} goes up when
+     * the game changes.
+     *
      * @param freshDeck used only if the command starts a hand
      */
     public Outcome handle(RoomCommand command, Instant now, Deck freshDeck, RoomTimings timings) {
         requireNonNull(command, "command must not be null");
-        return switch (command) {
-            case JoinRoom join -> LobbyRules.join(this, join, now, timings);
-            case LeaveRoom leave -> LobbyRules.leave(this, leave, now, timings);
-            case StartGame start -> DealingRules.firstHand(this, start, now, freshDeck, timings);
-            case PlayerActed acted -> BettingRules.apply(this, acted, now, timings);
-            case PlayerReady ready -> ReadyRules.markReady(this, ready, now, freshDeck, timings);
-            case PlayerUnready unready -> ReadyRules.markUnready(this, unready, now, timings);
-            case ClaimWin claim -> DepartureRules.claimWin(this, claim, now, timings);
-            case PlayerDisconnected disconnected -> DepartureRules.disconnect(this, disconnected, now, timings);
-            case PlayerReconnected reconnected -> DepartureRules.reconnect(this, reconnected, now, timings);
-            case ServerRestarted restarted -> DepartureRules.serverRestarted(this, restarted, now, timings);
-            case TimerFired fired -> handleTimer(fired, now, freshDeck, timings);
-        };
+        return countRevision(route(command, now, freshDeck, timings));
+    }
+
+    /** Returns the actions the player may take now; none unless it is their turn. */
+    public List<PlayerAction> legalActions(String playerName) {
+        return game.map(g -> BettingRules.legalActions(g, config.settings().bigBlind(), playerName))
+                .orElse(List.of());
+    }
+
+    /** Returns the chips the player must put in for the smallest full raise. */
+    public int minRaise(String playerName) {
+        return game.map(g -> BettingRules.minRaise(g, config.settings().bigBlind(), playerName)).orElse(0);
+    }
+
+    /** Tells whether the cards are being dealt out on their own because nobody is left to act. */
+    public boolean autoAdvancing() {
+        return scheduledEvents.containsKey(ScheduledEventKey.of(ScheduledEventType.AUTO_ADVANCE));
+    }
+
+    /** Returns the member with this exact name. */
+    Optional<Member> member(String playerName) {
+        return members.stream().filter(member -> member.name().equals(playerName)).findFirst();
+    }
+
+    /** Tells whether a fired timer matches a scheduled event the room still wants. */
+    boolean isCurrent(TimerFired fired) {
+        ScheduledEvent event = scheduledEvents.get(new ScheduledEventKey(fired.type(), fired.playerName()));
+        return event != null && event.timerVersion() == fired.timerVersion();
+    }
+
+    /** Returns a copy that wants an event of this type at {@code at}, with a new timer version. */
+    Room withEventScheduled(ScheduledEventType type, Instant at) {
+        long version = timerVersionCounter + 1;
+        ScheduledEvent event = new ScheduledEvent(type, at, version, Optional.empty());
+        Map<ScheduledEventKey, ScheduledEvent> events = new HashMap<>(scheduledEvents);
+        events.put(event.key(), event);
+        return withTimerVersionCounter(version).withScheduledEvents(events);
+    }
+
+    /** Returns a copy that no longer wants the event of this type, which has no player. */
+    Room withoutEvent(ScheduledEventType type) {
+        return withoutEvent(ScheduledEventKey.of(type));
+    }
+
+    /** Returns a copy that no longer wants the event under this key. */
+    Room withoutEvent(ScheduledEventKey key) {
+        if (!scheduledEvents.containsKey(key)) {
+            return this;
+        }
+        Map<ScheduledEventKey, ScheduledEvent> events = new HashMap<>(scheduledEvents);
+        events.remove(key);
+        return withScheduledEvents(events);
     }
 
     /** Returns a copy with other members. */
@@ -149,10 +186,7 @@ public record Room(
         return new Room(roomId, config, members, newHost, phase, game, scheduledEvents, timerVersionCounter);
     }
 
-    /**
-     * Returns a copy in another phase, with the game that phase needs (empty in the
-     * lobby).
-     */
+    /** Returns a copy in another phase, with the game that phase needs. */
     Room withPhase(LobbyPhase newPhase, Optional<Game> newGame) {
         return new Room(roomId, config, members, host, newPhase, newGame, scheduledEvents, timerVersionCounter);
     }
@@ -180,10 +214,43 @@ public record Room(
         return new Room(roomId, config, members, host, phase, game, scheduledEvents, newCounter);
     }
 
+    private Outcome route(RoomCommand command, Instant now, Deck freshDeck, RoomTimings timings) {
+        return switch (command) {
+            case JoinRoom join -> LobbyRules.join(this, join);
+            case LeaveRoom leave -> LobbyRules.leave(this, leave, now, freshDeck, timings);
+            case StartGame start -> DealingRules.firstHand(this, start, now, freshDeck, timings);
+            case PlayerActed acted -> BettingRules.apply(this, acted, now, timings);
+            case PlayerReady ready -> ReadyRules.markReady(this, ready, now, freshDeck, timings);
+            case PlayerUnready unready -> ReadyRules.markUnready(this, unready);
+            case ClaimWin claim -> DepartureRules.claimWin(this, claim, now, timings);
+            case PlayerDisconnected disconnected -> DepartureRules.disconnect(this, disconnected, now, timings);
+            case PlayerReconnected reconnected -> DepartureRules.reconnect(this, reconnected, now, timings);
+            case ServerRestarted restarted -> DepartureRules.serverRestarted(this, restarted, now, timings);
+            case TimerFired fired -> handleTimer(fired, now, freshDeck, timings);
+        };
+    }
+
+    // The one place for the stateRevision rule: the rules set 1 when a hand starts, and any other change to
+    // the game within the same hand adds 1.
+    private Outcome countRevision(Outcome outcome) {
+        if (!(outcome instanceof Applied applied) || game.isEmpty() || applied.next().game().isEmpty()) {
+            return outcome;
+        }
+        Game before = game.get();
+        Game after = applied.next().game().get();
+        if (after.handNumber() != before.handNumber() || after.equals(before)) {
+            return outcome;
+        }
+        return new Applied(applied.next().withGame(after.withStateRevision(before.stateRevision() + 1)),
+                applied.events());
+    }
+
     private Outcome handleTimer(TimerFired fired, Instant now, Deck freshDeck, RoomTimings timings) {
         return switch (fired.type()) {
             case AUTO_ADVANCE, TURN_TIMEOUT -> BettingRules.onTimer(this, fired, now, timings);
-            case READY_OPEN, READY_TIMEOUT, NEW_HAND -> ReadyRules.onTimer(this, fired, now, freshDeck, timings);
+            case READY_OPEN, READY_TIMEOUT -> ReadyRules.onTimer(this, fired, now, freshDeck, timings);
+            // Nothing starts this timer, so a firing can only be stale.
+            case NEW_HAND -> new Applied(this, List.of());
             case DISCONNECT_GRACE -> DepartureRules.onTimer(this, fired, now, timings);
             case GAME_END, CLEANUP, GAME_INACTIVITY, LOBBY_INACTIVITY -> EndingRules.onTimer(this, fired, now, timings);
         };

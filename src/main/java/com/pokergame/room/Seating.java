@@ -2,6 +2,7 @@ package com.pokergame.room;
 
 import static java.util.Objects.requireNonNull;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -24,5 +25,33 @@ public record Seating(
         requireNonNull(smallBlind, "smallBlind must not be null");
         requireNonNull(bigBlind, "bigBlind must not be null");
         requireNonNull(currentPlayer, "currentPlayer must not be null");
+    }
+
+    /** Returns the players in seat order, starting after {@code anchor}, who may have left. */
+    List<Player> clockwiseAfter(List<Player> players, Optional<String> anchor) {
+        int seatCount = handSeatOrder.size();
+        int anchorIndex = anchor.map(handSeatOrder::indexOf).orElse(-1);
+        List<Player> clockwise = new ArrayList<>(players.size());
+        for (int offset = 1; offset <= seatCount; offset++) {
+            String seat = handSeatOrder.get(Math.floorMod(anchorIndex + offset, seatCount));
+            players.stream().filter(player -> player.name().equals(seat)).findFirst().ifPresent(clockwise::add);
+        }
+        return clockwise;
+    }
+
+    /** Returns a copy with another dealer and no blinds yet. */
+    Seating withDealer(String newDealer) {
+        return new Seating(handSeatOrder, Optional.of(newDealer), Optional.empty(), Optional.empty(), currentPlayer);
+    }
+
+    /** Returns a copy with these blinds. */
+    Seating withBlinds(String newSmallBlind, String newBigBlind) {
+        return new Seating(handSeatOrder, dealer, Optional.of(newSmallBlind), Optional.of(newBigBlind),
+                currentPlayer);
+    }
+
+    /** Returns a copy whose turn belongs to another player, or to nobody. */
+    Seating withCurrentPlayer(Optional<String> newCurrentPlayer) {
+        return new Seating(handSeatOrder, dealer, smallBlind, bigBlind, newCurrentPlayer);
     }
 }

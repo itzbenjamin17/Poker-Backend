@@ -51,6 +51,7 @@ class RoomImmutabilityTest {
                 Arguments.of("GameEnd.finalStandings", gameEnd.finalStandings()),
                 Arguments.of("GameEnd.finalRoster", gameEnd.finalRoster()),
                 Arguments.of("Deck.cards", game.deck().cards()),
+                Arguments.of("Deck.DealtCards.cards", game.deck().deal(2).cards()),
                 Arguments.of("Outcome.Applied.events", RoomTestData.appliedWithEvents().events()));
     }
 

@@ -2,10 +2,7 @@ package com.pokergame.room;
 
 import java.util.List;
 
-/**
- * A shuffled deck and the position of the next card to deal. Dealing moves only the position; the card
- * list is shared, never copied.
- */
+/** A shuffled deck and the position of the next card to deal. */
 public record Deck(List<Card> cards, int next) {
 
     /**
@@ -32,6 +29,18 @@ public record Deck(List<Card> cards, int next) {
         return new Dealt(cards.get(next), new Deck(cards, next + 1));
     }
 
+    /**
+     * Deals the next {@code count} cards.
+     *
+     * @throws IllegalStateException if fewer cards are left
+     */
+    public DealtCards deal(int count) {
+        if (count > remaining()) {
+            throw new IllegalStateException("The deck has only " + remaining() + " cards left.");
+        }
+        return new DealtCards(cards.subList(next, next + count), new Deck(cards, next + count));
+    }
+
     /** Returns how many cards have not been dealt. */
     public int remaining() {
         return cards.size() - next;
@@ -45,5 +54,14 @@ public record Deck(List<Card> cards, int next) {
 
     /** The card dealt and the deck that remains. */
     public record Dealt(Card card, Deck rest) {
+    }
+
+    /** The cards dealt, in order, and the deck that remains. */
+    public record DealtCards(List<Card> cards, Deck rest) {
+
+        /** Copies the card list. */
+        public DealtCards {
+            cards = List.copyOf(cards);
+        }
     }
 }
