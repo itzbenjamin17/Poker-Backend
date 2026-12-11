@@ -305,7 +305,7 @@ A timer that fires calls the `onFire` callback it was given, and `runtime` runs 
 
 ### Views
 
-Views are pure functions of `Room` and the current time: `publicView(room, now)`, `privateView(room, player, now)` and `roomView(room)`. The time fills `serverTimeEpochMs`.
+Views are pure functions of `Room` and the current time: `publicView(room, now)`, `privateView(room, playerName)` and `roomView(room, now)`, plus `roomView(room, now, closedReason)` for a room that has just closed. The time fills `serverTimeEpochMs`.
 
 - **Contents:** hole-card and deck hiding, legal actions, minimum raise, turn deadline, dealer and blind seats, showdown results and the game-end summary.
 - **The review endpoint** is the public view of a finished room.

@@ -24,6 +24,16 @@ import org.junit.jupiter.params.provider.CsvSource;
 class RoomLobbyTest {
 
     @Test
+    void givenLobbyAndStartedGame_whenAskingIfTheGameCanStart_thenOnlyALobbyOfTwoCan() {
+        Room alone = RoomTestData.lobbyOf();
+        Room pair = RoomTestData.lobbyOf("bob");
+
+        assertThat(alone.canStartGame()).isFalse();
+        assertThat(pair.canStartGame()).isTrue();
+        assertThat(RoomTestData.handle(pair, new StartGame("alice")).canStartGame()).isFalse();
+    }
+
+    @Test
     void givenValidSettings_whenCreating_thenLobbyWithHostAndFirstDeadlines() {
         Outcome outcome = Room.create(RoomTestData.createCommand(), RoomTestData.NOW, RoomTestData.TIMINGS);
 

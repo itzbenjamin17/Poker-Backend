@@ -136,6 +136,11 @@ public record Room(
         return game.map(g -> BettingRules.getMinRaise(g, config.settings().bigBlind(), playerName)).orElse(0);
     }
 
+    /** Tells whether the host could start the game now: this is a lobby with enough members. */
+    public boolean canStartGame() {
+        return phase == LobbyPhase.LOBBY && members.size() >= RoomConfig.MIN_PLAYERS;
+    }
+
     /** Tells whether the cards are being dealt out on their own because nobody is left to act. */
     public boolean autoAdvancing() {
         return scheduledEvents.containsKey(ScheduledEventKey.of(ScheduledEventType.AUTO_ADVANCE));

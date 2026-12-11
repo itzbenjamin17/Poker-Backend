@@ -73,6 +73,7 @@ class RoomGameEndTest {
                 "alice wins the game with 400 chips!",
                 List.of(new GameEnd.FinalStanding("alice", 400), new GameEnd.FinalStanding("bob", 0)),
                 List.of("alice", "bob")));
+        assertThat(game.currentPlayer()).isEmpty();
         assertThat(game.stateRevision()).isEqualTo(game(settled).stateRevision() + 1);
         assertThat(game.wentToShowdown()).isTrue();
         assertThat(player(ended, "bob").holeCards()).isEqualTo(player(settled, "bob").holeCards());

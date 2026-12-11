@@ -116,6 +116,7 @@ final class EndingRules {
     // restarted (a restart starts one for every member); one that fires now changes nothing.
     private static Room finish(Room room, Game game, GameEnd end, Instant now, RoomTimings timings) {
         Game over = game.withReadyGate(ReadyGateState.CLOSED)
+                .withoutTurn()
                 .withDisconnectedPause(Optional.empty())
                 .withGameEnd(end);
         return room.withPhase(LobbyPhase.FINISHED, Optional.of(over))

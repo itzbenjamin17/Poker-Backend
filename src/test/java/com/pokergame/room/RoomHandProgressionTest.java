@@ -395,6 +395,52 @@ class RoomHandProgressionTest {
     }
 
     @Test
+    void givenAllInHand_whenTheCardsAreDealtOutAndThePotIsPaid_thenNobodyHasTheTurn() {
+        Room room = act(act(RoomTestData.startedWith(deck(""), "bob", "carol"), "bob", ALL_IN), "carol", ALL_IN);
+        room = act(room, "alice", ALL_IN);
+
+        assertThat(room.autoAdvancing()).isTrue();
+        assertThat(game(room).currentPlayer()).isEmpty();
+        while (room.autoAdvancing()) {
+            room = fire(room, ScheduledEventType.AUTO_ADVANCE);
+            assertThat(game(room).currentPlayer()).isEmpty();
+        }
+        assertThat(game(room).handSettled()).isTrue();
+    }
+
+    @Test
+    void givenHandWonByFolds_whenThePotIsPaid_thenNobodyHasTheTurn() {
+        Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
+        room = act(room, game(room).seating().currentPlayer().orElseThrow(), FOLD);
+        room = act(room, game(room).seating().currentPlayer().orElseThrow(), FOLD);
+
+        assertThat(game(room).handSettled()).isTrue();
+        assertThat(game(room).currentPlayer()).isEmpty();
+    }
+
+    @Test
+    void givenAllInRunout_whenAPlayerLeaves_thenTheRoomKeepsGoing() {
+        Room room = act(act(RoomTestData.startedWith(deck(""), "bob", "carol"), "bob", ALL_IN), "carol", ALL_IN);
+        room = act(room, "alice", ALL_IN);
+
+        Room next = handle(room, new LeaveRoom("carol"));
+
+        assertThat(game(next).player("carol")).isEmpty();
+        assertThat(game(next).currentPlayer()).isEmpty();
+    }
+
+    @Test
+    void givenNewHandDealt_whenTheBettingStarts_thenSomeoneHasTheTurnAgain() {
+        Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
+        room = act(room, game(room).seating().currentPlayer().orElseThrow(), FOLD);
+        room = act(room, game(room).seating().currentPlayer().orElseThrow(), FOLD);
+
+        Room next = RoomTestData.readyAll(room, deck(""));
+
+        assertThat(game(next).currentPlayer()).isPresent();
+    }
+
+    @Test
     void givenNewGame_whenTheFirstHandIsDealt_thenStateRevisionIsOne() {
         assertThat(game(RoomTestData.startedWith(deck(""), "bob")).stateRevision()).isEqualTo(1);
     }

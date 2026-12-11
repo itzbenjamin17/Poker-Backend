@@ -44,6 +44,8 @@ final class BettingRules {
             return new Applied(room, List.of());
         }
         Game dealt = dealNextStreet(room.game().orElseThrow());
+        // The runout deals every street with nobody to act, so no street hands out a turn.
+        dealt = dealt.phase() == GamePhase.SHOWDOWN ? dealt : dealt.withoutTurn();
         Room withCards = room.withoutEvent(ScheduledEventType.AUTO_ADVANCE).withGame(dealt);
         Room next = dealt.phase() == GamePhase.SHOWDOWN
                 ? ReadyRules.onHandSettled(withCards, now, timings)
@@ -127,13 +129,14 @@ final class BettingRules {
                     .withLastHandPayout(Optional.of(distribution.payout()));
         }
         return settling.withPot(settling.pot(), settling.carryOverPot(), Map.of())
-                .withBetting(settling.betting().withoutTurns());
+                .withBetting(settling.betting().withoutActedPlayers())
+                .withoutTurn();
     }
 
     /** Takes a departed player out of the hand, passing the turn on if it was theirs. */
     static Game withoutPlayer(Game game, String name) {
         Game left = game.withoutPlayer(name);
-        if (!game.seating().currentPlayer().orElseThrow().equals(name)) {
+        if (!game.seating().currentPlayer().equals(Optional.of(name))) {
             return left;
         }
         List<Player> clockwise = left.seating().clockwiseAfter(left.activePlayers(), Optional.of(name));
@@ -164,7 +167,8 @@ final class BettingRules {
         Game next = switch (event) {
             case SHOWDOWN -> conductShowdown(marked);
             case PHASE_ADVANCED -> dealNextStreet(marked);
-            case NEXT_PLAYER, AUTO_ADVANCING -> marked;
+            case AUTO_ADVANCING -> marked.withoutTurn();
+            case NEXT_PLAYER -> marked;
         };
         return new Moved(next, event);
     }

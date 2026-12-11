@@ -207,6 +207,11 @@ public record Game(
                 disconnectedPause, gameEnd);
     }
 
+    /** Returns a copy in which nobody has the turn: the hand is over, or the cards are being dealt out. */
+    Game withoutTurn() {
+        return withSeating(seating.withCurrentPlayer(Optional.empty()));
+    }
+
     /** Returns a copy with another deck. */
     Game withDeck(Deck newDeck) {
         return new Game(handNumber, stateRevision, phase, players, seating, newDeck, communityCards, pot,

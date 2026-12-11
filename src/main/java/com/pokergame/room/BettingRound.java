@@ -61,7 +61,7 @@ public record BettingRound(
     }
 
     /** Returns a copy in which nobody has acted. */
-    BettingRound withoutTurns() {
+    BettingRound withoutActedPlayers() {
         return new BettingRound(currentHighestBet, allPlayersHadInitialTurn, Set.of(), lastFullRaise, previousBets);
     }
 }
