@@ -142,7 +142,7 @@ class RoomLobbyTest {
     }
 
     @Test
-    void givenHostWithoutAWebSocket_whenTheirFirstWebSocketOpens_thenConnectedAndGraceStopped() {
+    void givenHostWithoutAWebSocket_whenOneOpens_thenConnectedAndGraceStopped() {
         Room room = RoomTestData.lobby();
 
         Room connected = RoomTestData.handle(room, new PlayerReconnected("alice"));

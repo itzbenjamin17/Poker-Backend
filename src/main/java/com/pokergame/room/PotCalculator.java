@@ -42,7 +42,7 @@ final class PotCalculator {
         List<PotAllocation> allocations = new ArrayList<>();
         Map<String, Integer> uncalledByPlayer = new HashMap<>();
         List<Player> contenders = activePlayers.stream().filter(Player::inHand).toList();
-        Map<String, Integer> contributions = positiveContributions(handContributions);
+        Map<String, Integer> contributions = getPositiveContributions(handContributions);
         splitBetsIntoPots(contributions, tablePlayers, contenders, allocations, uncalledByPlayer);
         addCarryOverToMainPot(carryOverPot, contenders, allocations);
         PotAllocations result = new PotAllocations(allocations, uncalledByPlayer);
@@ -59,7 +59,7 @@ final class PotCalculator {
             return List.of(inputs.pot());
         }
         if (anyPlayerNeedsToCall(inputs.activePlayers(), inputs.currentHighestBet())) {
-            return potBreakdownWhileCallIsOwed(inputs);
+            return getPotBreakdownWhileCallIsOwed(inputs);
         }
         if (!inputs.hasAllIn()) {
             return List.of(inputs.pot());
@@ -85,7 +85,7 @@ final class PotCalculator {
         return activePlayers.stream().anyMatch(p -> p.canAct() && p.currentBet() < highestBet);
     }
 
-    private static Map<String, Integer> positiveContributions(Map<String, Integer> handContributions) {
+    private static Map<String, Integer> getPositiveContributions(Map<String, Integer> handContributions) {
         return handContributions.entrySet().stream()
                 .filter(entry -> entry.getValue() > 0)
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
@@ -155,8 +155,8 @@ final class PotCalculator {
     }
 
     // Until the pending call is matched, chips above the highest all-in stay in one open top pot.
-    private static List<Integer> potBreakdownWhileCallIsOwed(PotInputs inputs) {
-        List<Integer> allInTotals = sortedAllInTotals(inputs);
+    private static List<Integer> getPotBreakdownWhileCallIsOwed(PotInputs inputs) {
+        List<Integer> allInTotals = getSortedAllInTotals(inputs);
         if (allInTotals.isEmpty()) {
             return List.of(inputs.pot());
         }
@@ -204,7 +204,7 @@ final class PotCalculator {
         return sum;
     }
 
-    private static List<Integer> sortedAllInTotals(PotInputs inputs) {
+    private static List<Integer> getSortedAllInTotals(PotInputs inputs) {
         Set<String> allInNames = inputs.activePlayers().stream()
                 .filter(player -> player.allIn() && player.inHand())
                 .map(Player::name)
@@ -244,7 +244,7 @@ final class PotCalculator {
             List<Player> eligiblePlayers) {
         if (!allocations.isEmpty()) {
             PotAllocation previous = allocations.getLast();
-            if (samePlayerNames(previous.eligiblePlayers(), eligiblePlayers)) {
+            if (haveSamePlayerNames(previous.eligiblePlayers(), eligiblePlayers)) {
                 allocations.set(allocations.size() - 1, previous.plus(amount));
                 return;
             }
@@ -252,7 +252,7 @@ final class PotCalculator {
         allocations.add(new PotAllocation(amount, eligiblePlayers));
     }
 
-    private static boolean samePlayerNames(List<Player> first, List<Player> second) {
+    private static boolean haveSamePlayerNames(List<Player> first, List<Player> second) {
         if (first.size() != second.size()) {
             return false;
         }

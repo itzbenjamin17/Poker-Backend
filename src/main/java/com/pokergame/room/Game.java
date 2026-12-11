@@ -126,7 +126,22 @@ public record Game(
 
     /** Counts the players who can still win the game. */
     int countContenders() {
-        return (int) players.stream().filter(this::isContender).count();
+        return contenders().size();
+    }
+
+    /** Returns the names of the players who can still win the game, in seat order. */
+    List<String> contenders() {
+        return players.stream().filter(this::isContender).map(Player::name).toList();
+    }
+
+    /** Tells whether the game waits for its one disconnected contender. */
+    boolean paused() {
+        return disconnectedPause.isPresent();
+    }
+
+    /** Tells whether nothing is left to play: the game is over, or a paid-out hand left one player with chips. */
+    boolean matchConcluded() {
+        return !paused() && (gameOver() || (handSettled() && gameDecided()));
     }
 
 
@@ -232,6 +247,26 @@ public record Game(
         return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, pot,
                 carryOverPot, handContributions, betting, readyGate, newLastHandPayout, finalPotSettled,
                 disconnectedPause, gameEnd);
+    }
+
+    /** Returns a copy that waits for its disconnected contender, or no longer does. */
+    Game withDisconnectedPause(Optional<DisconnectedPause> newDisconnectedPause) {
+        return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, pot,
+                carryOverPot, handContributions, betting, readyGate, lastHandPayout, finalPotSettled,
+                newDisconnectedPause, gameEnd);
+    }
+
+    /** Returns a copy that is over, ended as {@code newGameEnd} says. */
+    Game withGameEnd(GameEnd newGameEnd) {
+        return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, pot,
+                carryOverPot, handContributions, betting, readyGate, lastHandPayout, finalPotSettled,
+                disconnectedPause, Optional.of(newGameEnd));
+    }
+
+    /** Returns a copy whose pot went to the winner: nothing is left in it. */
+    Game withFinalPotSettled() {
+        return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, 0, 0,
+                handContributions, betting, readyGate, lastHandPayout, true, disconnectedPause, gameEnd);
     }
 
     private PotCalculator.PotInputs potInputs() {

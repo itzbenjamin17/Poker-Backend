@@ -39,7 +39,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class RoomHandProgressionTest {
 
     @Test
-    void givenLobbyOfTwo_whenTheHostStarts_thenTheFirstHandIsDealtAndTheTurnTimerReplacesTheLobbyDeadline() {
+    void givenLobbyOfTwo_whenTheHostStarts_thenTheFirstHandIsDealtWithATurnTimer() {
         Deck deck = deck("AS KD QH JC 2S 3S 4S 5S 6S");
 
         Room room = RoomTestData.startedWith(deck, "bob");
@@ -58,7 +58,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenHeadsUp_whenHandsAreDealt_thenTheButtonIsSmallBlindActsFirstAndAlternatesEachHand() {
+    void givenHeadsUp_whenHandsAreDealt_thenTheButtonIsSmallBlindAndActsFirst() {
         Room first = RoomTestData.startedWith(deck(""), "bob");
         assertSeats(first, "bob", "bob", "alice", "bob");
 
@@ -70,7 +70,7 @@ class RoomHandProgressionTest {
 
     @ParameterizedTest
     @ValueSource(ints = {2, 3, 4, 5, 6, 7, 8, 9, 10})
-    void givenAnyTableSize_whenAFullOrbitIsPlayed_thenEveryPlayerHasTheButtonOnceWithTheBlindsAndFirstTurnAfterIt(
+    void givenAnyTableSize_whenAFullOrbitIsPlayed_thenEveryoneHasTheButtonOnce(
             int tableSize) {
         List<String> names = new ArrayList<>(List.of("alice"));
         for (int i = 1; i < tableSize; i++) {
@@ -94,7 +94,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenButtonLeftTheTable_whenTheNextHandStarts_thenTheButtonMovesToTheNextSeatInTheOriginalOrder() {
+    void givenButtonLeft_whenTheNextHandStarts_thenTheButtonMovesToTheNextSeat() {
         // Four-handed: bob has the button and leaves while alice is first to act.
         Room room = handle(RoomTestData.startedWith(deck(""), "bob", "carol", "dave"), new LeaveRoom("bob"));
         room = act(act(room, "alice", FOLD), "carol", FOLD);
@@ -105,7 +105,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenTenPlayers_whenOneBustsEachHand_thenTheButtonBlindsAndFirstTurnFollowTheRulesEveryHand() {
+    void givenTenPlayers_whenOneBustsEachHand_thenSeatsFollowTheRulesEveryHand() {
         List<String> names = new ArrayList<>(List.of("alice"));
         for (int i = 1; i < 10; i++) {
             names.add("player" + i);
@@ -125,7 +125,7 @@ class RoomHandProgressionTest {
 
     @ParameterizedTest(name = "{0} seats")
     @ValueSource(ints = {2, 3, 4, 5, 6})
-    void givenEveryMixOfFoldsCallsAndAllIns_whenTheTurnMoves_thenItGoesToTheNextSeatThatCanAct(int seats) {
+    void givenEveryMixOfActions_whenTheTurnMoves_thenItGoesToTheNextSeatThatCanAct(int seats) {
         int combinations = (int) Math.pow(3, seats);
         for (int code = 0; code < combinations; code++) {
             Room room = startedTable(seats);
@@ -150,7 +150,7 @@ class RoomHandProgressionTest {
 
     @ParameterizedTest(name = "seed {0}")
     @ValueSource(longs = {1, 2, 3, 4, 5, 6, 7, 8})
-    void givenRandomTournament_whenEveryHandStarts_thenTheButtonBlindsAndFirstTurnFollowTheRules(long seed) {
+    void givenRandomTournament_whenEveryHandStarts_thenSeatsFollowTheRules(long seed) {
         Random random = new Random(seed);
         Room room = handle(RoomTestData.lobbyOf(RoomTestData.settings(6, 60), "bob", "carol", "dave", "erin"),
                 new RoomCommand.StartGame("alice"), RoomTestData.shuffled(random));
@@ -170,7 +170,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenCheckedStreets_whenEachRoundEnds_thenFlopTurnAndRiverAreDealtInOrderAndBetsReset() {
+    void givenCheckedStreets_whenEachRoundEnds_thenTheNextStreetIsDealtAndBetsReset() {
         Room room = act(RoomTestData.startedWith(deck("2C 3D 4H 5S 7C 8D 9H JS QC"), "bob"), "bob", CALL);
 
         Room flop = act(room, "alice", CHECK);
@@ -194,7 +194,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenAFoldedPlayer_whenTheOthersHaveActed_thenTheRoundEndsAndThePostFlopTurnSkipsThem() {
+    void givenAFoldedPlayer_whenTheOthersHaveActed_thenTheNextStreetSkipsThem() {
         Room room = act(RoomTestData.startedWith(deck(""), "bob", "carol"), "bob", CALL);
         room = act(room, "carol", FOLD);
 
@@ -205,7 +205,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenButtonLeftAndSmallBlindFolded_whenANewStreetStarts_thenTheFirstTurnIsTheNextActivePlayerClockwise() {
+    void givenButtonLeftAndBlindFolded_whenANewStreetStarts_thenTheNextActiveSeatActs() {
         // Four-handed: bob has the button, carol is small blind, dave big blind and alice acts first.
         Room room = act(RoomTestData.startedWith(deck(""), "bob", "carol", "dave"), "alice", CALL);
         room = act(room, "bob", CALL);
@@ -222,7 +222,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenSmallBlindAllInFromTheBlind_whenTheHandStarts_thenTheyGetNoTurnAndTheCardsAreDealtOut() {
+    void givenSmallBlindAllInFromTheBlind_whenTheHandStarts_thenTheCardsAreDealtOut() {
         // Buy-in 20. Alice folds two hands and ties the third, so she starts the fourth on the button with 5 chips.
         Room room = act(RoomTestData.startedWith(RoomTestData.settings(6, 20), deck(""), "bob"), "bob", RAISE, 15);
         room = act(room, "alice", FOLD);
@@ -239,7 +239,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenAllInRunout_whenTheAutoAdvanceTimerFires_thenOneStreetIsDealtEachTimeThenTheShowdown() {
+    void givenAllInRunout_whenTheAutoAdvanceTimerFires_thenOneStreetIsDealtEachTime() {
         Room room = act(act(RoomTestData.startedWith(deck("AS AH KS KH 2C 7D 9C 3D 8S"), "bob"), "bob", ALL_IN),
                 "alice", CALL);
         Instant at = room.scheduledEvents().get(ScheduledEventKey.of(ScheduledEventType.AUTO_ADVANCE)).at();
@@ -277,7 +277,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenRoundEndDisplayDelay_whenTheShowdownSettles_thenTheReadyGateOpensWhenTheDelayTimerFires() {
+    void givenRoundEndDelay_whenTheShowdownSettles_thenTheGateOpensWhenTheDelayEnds() {
         RoomTimings delayed = new RoomTimings(Duration.ofSeconds(20), Duration.ofSeconds(3), Duration.ofSeconds(30),
                 Duration.ofSeconds(60), Duration.ofSeconds(4), Duration.ofSeconds(6), Duration.ofMinutes(15),
                 Duration.ofMinutes(2), Duration.ofMinutes(30));
@@ -300,7 +300,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenSettledHandWithNoDisplayDelay_whenTwoPlayersMayReadyUp_thenTheCountdownOpensWithReadyMarksCleared() {
+    void givenNoDisplayDelay_whenTheHandSettles_thenTheCountdownOpensWithMarksCleared() {
         Room room = act(RoomTestData.startedWith(deck(""), "bob"), "bob", FOLD);
 
         assertThat(game(room).readyGate()).isEqualTo(ReadyGateState.COUNTING_DOWN);
@@ -311,7 +311,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenCountdown_whenPlayersReadyAndUnready_thenOnlyTheSendersMarkChangesUntilEveryoneIsReady() {
+    void givenCountdown_whenPlayersReadyAndUnready_thenOnlyTheSendersMarkChanges() {
         Room room = act(RoomTestData.startedWith(deck(""), "bob", "carol"), "bob", FOLD);
         room = act(room, "carol", FOLD);
 
@@ -343,7 +343,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenCountdown_whenPlayersDropBelowTwoWhoMayReadyUpAndItRunsOut_thenTheGateWaitsForPlayers() {
+    void givenCountdownBelowTwoEligible_whenItRunsOut_thenTheGateWaitsForPlayers() {
         Room left = handle(countdownWithAliceOffline(), new LeaveRoom("carol"));
 
         Room expired = fire(left, ScheduledEventType.READY_TIMEOUT);
@@ -354,7 +354,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenCountdownRunsOut_whenTheTimerFires_thenEveryEligiblePlayerIsMadeReadyAndTheNextHandStarts() {
+    void givenCountdown_whenItRunsOut_thenEveryoneEligibleIsReadiedAndTheHandStarts() {
         Room room = act(RoomTestData.startedWith(deck(""), "bob"), "bob", FOLD);
         long countdownVersion = room.scheduledEvents().get(ScheduledEventKey.of(ScheduledEventType.READY_TIMEOUT))
                 .timerVersion();
@@ -369,7 +369,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenNewHand_whenDealt_thenTheBoardAndHandStateAreClearedStacksKeptAndTheButtonMoved() {
+    void givenNewHand_whenDealt_thenTheTableIsClearedStacksKeptAndTheButtonMoved() {
         Room settled = act(act(RoomTestData.startedWith(deck(""), "bob"), "bob", CALL), "alice", CHECK);
         settled = act(act(act(settled, "alice", CHECK), "bob", CHECK), "alice", ALL_IN);
         settled = act(settled, "bob", FOLD);
@@ -422,7 +422,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenSettledHandWithReadyMarks_whenTheNextHandStarts_thenStateRevisionIsOneAgain() {
+    void givenSettledHand_whenTheNextHandStarts_thenStateRevisionIsOneAgain() {
         Room room = handle(act(RoomTestData.startedWith(deck(""), "bob"), "bob", FOLD), new PlayerReady("alice"));
         assertThat(game(room).stateRevision()).isGreaterThan(1);
 
@@ -470,7 +470,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenPlayerWithoutAWebSocketInTheCountdown_whenTheOthersReadyUp_thenTheNextHandDealsThemIn() {
+    void givenDisconnectedPlayer_whenTheOthersReadyUp_thenTheNextHandDealsThemIn() {
         Room room = countdownWithAliceOffline();
 
         Room nextHand = handle(handle(room, new PlayerReady("bob")), new PlayerReady("carol"));
@@ -480,7 +480,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenFewerThanTwoPlayersWhoMayReadyUp_whenTheHandSettles_thenTheGateWaitsWithNoCountdown() {
+    void givenFewerThanTwoEligible_whenTheHandSettles_thenTheGateWaitsWithNoCountdown() {
         Room room = waitingForAlice();
 
         assertThat(game(room).readyGate()).isEqualTo(ReadyGateState.WAITING_FOR_PLAYERS);
@@ -496,7 +496,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenGateWaitingForPlayers_whenASecondPlayerWhoMayReadyUpReconnects_thenTheCountdownOpens() {
+    void givenGateWaitingForPlayers_whenASecondEligibleReconnects_thenTheCountdownOpens() {
         Room reconnected = handle(waitingForAlice(), new PlayerReconnected("alice"));
 
         assertThat(game(reconnected).readyGate()).isEqualTo(ReadyGateState.COUNTING_DOWN);
@@ -548,7 +548,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenThreePlayers_whenTheButtonBustsOut_thenTheNextSurvivorClockwiseGetsTheButtonUnderHeadsUpRules() {
+    void givenThreePlayers_whenTheButtonBusts_thenTheNextSurvivorGetsTheHeadsUpButton() {
         // Bob has the button and loses everything to alice; carol folds her small blind.
         Room room = RoomTestData.startedWith(deck("AS AH KS KH 2C 7D 9C 3D 8S 4H 5D"), "bob", "carol");
         room = act(room, "bob", ALL_IN);
@@ -577,7 +577,7 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenCountdown_whenAPlayerWhoIsNotTheLastLeaves_thenTheSettledHandAndCountdownStay() {
+    void givenCountdown_whenNotTheLastUnreadyLeaves_thenTheHandAndCountdownStay() {
         Room room = act(act(RoomTestData.startedWith(deck(""), "bob", "carol"), "bob", FOLD), "carol", FOLD);
         room = handle(room, new PlayerReady("alice"));
 

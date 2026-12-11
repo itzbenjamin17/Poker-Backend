@@ -97,7 +97,7 @@ public record Room(
         requireNonNull(command, "command must not be null");
         requireNonNull(now, "now must not be null");
         requireNonNull(timings, "timings must not be null");
-        Optional<String> violation = RoomConfig.violation(command.settings());
+        Optional<String> violation = RoomConfig.findViolation(command.settings());
         if (violation.isPresent()) {
             return new Rejected(RejectionCode.INVALID_ROOM_SETTINGS, violation.get());
         }
@@ -127,13 +127,13 @@ public record Room(
 
     /** Returns the actions the player may take now; none unless it is their turn. */
     public List<PlayerAction> legalActions(String playerName) {
-        return game.map(g -> BettingRules.legalActions(g, config.settings().bigBlind(), playerName))
+        return game.map(g -> BettingRules.getLegalActions(g, config.settings().bigBlind(), playerName))
                 .orElse(List.of());
     }
 
     /** Returns the chips the player must put in for the smallest full raise. */
     public int minRaise(String playerName) {
-        return game.map(g -> BettingRules.minRaise(g, config.settings().bigBlind(), playerName)).orElse(0);
+        return game.map(g -> BettingRules.getMinRaise(g, config.settings().bigBlind(), playerName)).orElse(0);
     }
 
     /** Tells whether the cards are being dealt out on their own because nobody is left to act. */
@@ -141,9 +141,50 @@ public record Room(
         return scheduledEvents.containsKey(ScheduledEventKey.of(ScheduledEventType.AUTO_ADVANCE));
     }
 
+    /** Tells whether this is a lobby whose inactivity deadline has been reached at {@code now}. */
+    public boolean lobbyExpired(Instant now) {
+        requireNonNull(now, "now must not be null");
+        return phase == LobbyPhase.LOBBY && isDue(ScheduledEventType.LOBBY_INACTIVITY, now);
+    }
+
+    /**
+     * Closes this lobby for inactivity, with the same outcome as its lobby inactivity timer firing.
+     *
+     * @throws IllegalStateException if the room is not a lobby
+     */
+    public Applied closeExpiredLobby() {
+        if (phase != LobbyPhase.LOBBY) {
+            throw new IllegalStateException("Only a lobby closes for lobby inactivity.");
+        }
+        return EndingRules.closeRoom(this, Optional.of(ClosedReason.INACTIVITY));
+    }
+
+    /**
+     * Tells whether the player may claim the win now: the game is still being played, and they are the one
+     * connected player of two or more who can still win it.
+     */
+    public boolean claimWinEligible(String playerName) {
+        requireNonNull(playerName, "playerName must not be null");
+        if (game.isEmpty()) {
+            return false;
+        }
+        Game current = game.get();
+        if (current.matchConcluded()) {
+            return false;
+        }
+        List<String> contenders = current.contenders();
+        List<String> connected = contenders.stream().filter(this::isConnected).toList();
+        return contenders.size() >= 2 && connected.equals(List.of(playerName));
+    }
+
     /** Returns the member with this exact name. */
     Optional<Member> member(String playerName) {
         return members.stream().filter(member -> member.name().equals(playerName)).findFirst();
+    }
+
+    /** Tells whether the named member has a WebSocket open; false for anyone who is not a member. */
+    boolean isConnected(String playerName) {
+        return member(playerName).filter(Member::connected).isPresent();
     }
 
     /** Tells whether a fired timer matches a scheduled event the room still wants. */
@@ -152,13 +193,44 @@ public record Room(
         return event != null && event.timerVersion() == fired.timerVersion();
     }
 
+    /** Tells whether the room wants an event of this type, which has no player, and its time has come. */
+    boolean isDue(ScheduledEventType type, Instant now) {
+        ScheduledEvent event = scheduledEvents.get(ScheduledEventKey.of(type));
+        return event != null && !now.isBefore(event.at());
+    }
+
     /** Returns a copy that wants an event of this type at {@code at}, with a new timer version. */
     Room withEventScheduled(ScheduledEventType type, Instant at) {
-        long version = timerVersionCounter + 1;
-        ScheduledEvent event = new ScheduledEvent(type, at, version, Optional.empty());
-        Map<ScheduledEventKey, ScheduledEvent> events = new HashMap<>(scheduledEvents);
-        events.put(event.key(), event);
-        return withTimerVersionCounter(version).withScheduledEvents(events);
+        return withEventScheduled(ScheduledEventKey.of(type), at);
+    }
+
+    /** Returns a copy in which the player's disconnect grace runs out at {@code at}, with a new timer version. */
+    Room withGraceStarted(String playerName, Instant at) {
+        return withEventScheduled(ScheduledEventKey.disconnectGrace(playerName), at);
+    }
+
+    /** Returns when the player's disconnect grace runs out, if it is running. */
+    Optional<Instant> graceDeadline(String playerName) {
+        return Optional.ofNullable(scheduledEvents.get(ScheduledEventKey.disconnectGrace(playerName)))
+                .map(ScheduledEvent::at);
+    }
+
+    /** Returns a copy that wants no game timer any more; only the disconnect graces keep running. */
+    Room withGameTimersStopped() {
+        Map<ScheduledEventKey, ScheduledEvent> graces = new HashMap<>();
+        scheduledEvents.forEach((key, event) -> {
+            if (event.type() == ScheduledEventType.DISCONNECT_GRACE) {
+                graces.put(key, event);
+            }
+        });
+        return withScheduledEvents(graces);
+    }
+
+    /** Returns a copy in which the named member is connected or not. */
+    Room withMemberConnected(String playerName, boolean connected) {
+        return withMembers(members.stream()
+                .map(member -> member.name().equals(playerName) ? member.withConnected(connected) : member)
+                .toList());
     }
 
     /** Returns a copy that no longer wants the event of this type, which has no player. */
@@ -214,18 +286,27 @@ public record Room(
         return new Room(roomId, config, members, host, phase, game, scheduledEvents, newCounter);
     }
 
+    private Room withEventScheduled(ScheduledEventKey key, Instant at) {
+        long version = timerVersionCounter + 1;
+        ScheduledEvent event = new ScheduledEvent(key.type(), at, version, key.playerName());
+        Map<ScheduledEventKey, ScheduledEvent> events = new HashMap<>(scheduledEvents);
+        events.put(key, event);
+        return withTimerVersionCounter(version).withScheduledEvents(events);
+    }
+
     private Outcome route(RoomCommand command, Instant now, Deck freshDeck, RoomTimings timings) {
         return switch (command) {
-            case JoinRoom join -> LobbyRules.join(this, join);
+            case JoinRoom join -> LobbyRules.join(this, join, now, timings);
             case LeaveRoom leave -> LobbyRules.leave(this, leave, now, freshDeck, timings);
-            case StartGame start -> DealingRules.firstHand(this, start, now, freshDeck, timings);
+            case StartGame start -> DealingRules.startGame(this, start, now, freshDeck, timings);
             case PlayerActed acted -> BettingRules.apply(this, acted, now, timings);
             case PlayerReady ready -> ReadyRules.markReady(this, ready, now, freshDeck, timings);
-            case PlayerUnready unready -> ReadyRules.markUnready(this, unready);
-            case ClaimWin claim -> DepartureRules.claimWin(this, claim, now, timings);
-            case PlayerDisconnected disconnected -> DepartureRules.disconnect(this, disconnected, now, timings);
+            case PlayerUnready unready -> ReadyRules.markUnready(this, unready, now, timings);
+            case ClaimWin claim -> DepartureRules.claimWin(this, claim, now, freshDeck, timings);
+            case PlayerDisconnected disconnected ->
+                    DepartureRules.disconnect(this, disconnected, now, freshDeck, timings);
             case PlayerReconnected reconnected -> DepartureRules.reconnect(this, reconnected, now, timings);
-            case ServerRestarted restarted -> DepartureRules.serverRestarted(this, restarted, now, timings);
+            case ServerRestarted restarted -> DepartureRules.onServerRestarted(this, restarted, now, timings);
             case TimerFired fired -> handleTimer(fired, now, freshDeck, timings);
         };
     }
@@ -247,11 +328,11 @@ public record Room(
 
     private Outcome handleTimer(TimerFired fired, Instant now, Deck freshDeck, RoomTimings timings) {
         return switch (fired.type()) {
-            case AUTO_ADVANCE, TURN_TIMEOUT -> BettingRules.onTimer(this, fired, now, timings);
+            case AUTO_ADVANCE -> BettingRules.onTimer(this, fired, now, timings);
             case READY_OPEN, READY_TIMEOUT -> ReadyRules.onTimer(this, fired, now, freshDeck, timings);
             // Nothing starts this timer, so a firing can only be stale.
             case NEW_HAND -> new Applied(this, List.of());
-            case DISCONNECT_GRACE -> DepartureRules.onTimer(this, fired, now, timings);
+            case TURN_TIMEOUT, DISCONNECT_GRACE -> DepartureRules.onTimer(this, fired, now, freshDeck, timings);
             case GAME_END, CLEANUP, GAME_INACTIVITY, LOBBY_INACTIVITY -> EndingRules.onTimer(this, fired, now, timings);
         };
     }

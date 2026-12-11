@@ -142,7 +142,7 @@ class PotCalculatorTest {
     }
 
     @Test
-    void givenDeadBlindsAndZeroContributionContender_whenAllocating_thenContenderCanWinThem() {
+    void givenDeadBlindsAndZeroChipContender_whenAllocating_thenContenderCanWinThem() {
         Player contender = player("a", "Contender", 100);
         Player foldedSB = foldedPlayer("b", "Folded SB", 90);
         Player foldedBB = foldedPlayer("c", "Folded BB", 80);
@@ -603,7 +603,7 @@ class PotCalculatorTest {
         }
 
         @Test
-        void givenTenPlayersAlternatingFolds_whenAllocating_thenTopActiveRefundedAndDeadChipsRouted() {
+        void givenTenAlternatingFolds_whenAllocating_thenTopRefundedAndDeadChipsRouted() {
             List<Player> allPlayers = new ArrayList<>();
             List<Player> contenders = new ArrayList<>();
             Map<String, Integer> contributions = new LinkedHashMap<>();

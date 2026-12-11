@@ -34,7 +34,7 @@ final class HandEvaluator {
         HandRank bestRank = HandRank.HIGH_CARD;
 
         for (List<Card> combination : generateFiveCardCombinations(allCards)) {
-            List<Card> sortedCombination = sortedByValue(combination);
+            List<Card> sortedCombination = sortByValue(combination);
             HandRank rank = evaluateHand(sortedCombination);
             if (bestHand == null || rank.beats(bestRank)
                     || (rank == bestRank && compareSameRank(sortedCombination, bestHand, rank) > 0)) {
@@ -58,8 +58,8 @@ final class HandEvaluator {
                     + " cards, got " + first.size() + " and " + second.size());
         }
         if (rank != HandRank.NO_HAND) {
-            HandRank firstRank = evaluateHand(sortedByValue(first));
-            HandRank secondRank = evaluateHand(sortedByValue(second));
+            HandRank firstRank = evaluateHand(sortByValue(first));
+            HandRank secondRank = evaluateHand(sortByValue(second));
             if (firstRank != rank || secondRank != rank) {
                 throw new IllegalStateException("Hands being compared must both have rank " + rank
                         + ", got " + firstRank + " and " + secondRank);
@@ -67,9 +67,9 @@ final class HandEvaluator {
         }
         return switch (rank) {
             case ROYAL_FLUSH, NO_HAND -> 0;
-            case STRAIGHT, STRAIGHT_FLUSH -> Integer.compare(straightTopValue(first), straightTopValue(second));
+            case STRAIGHT, STRAIGHT_FLUSH -> Integer.compare(getStraightTopValue(first), getStraightTopValue(second));
             case FOUR_OF_A_KIND, FULL_HOUSE, FLUSH, THREE_OF_A_KIND, TWO_PAIR, ONE_PAIR, HIGH_CARD ->
-                compareValues(tiebreakValues(first), tiebreakValues(second));
+                compareValues(getTiebreakValues(first), getTiebreakValues(second));
         };
     }
 
@@ -98,8 +98,8 @@ final class HandEvaluator {
     }
 
     // Card values ordered most important first: larger groups first, higher values first within a group.
-    private List<Integer> tiebreakValues(List<Card> hand) {
-        return rankCounts(hand).entrySet().stream() // gives the list of pairs (Rank, count)
+    private List<Integer> getTiebreakValues(List<Card> hand) {
+        return countRanks(hand).entrySet().stream() // gives the list of pairs (Rank, count)
                 .sorted(Comparator.<Map.Entry<Rank, Long>, Long>comparing(Map.Entry::getValue) // sorts by count
                         .thenComparing(entry -> entry.getKey().getValue()) // then sorts by rank
                         .reversed()) // biggest group first, then highest rank within group
@@ -117,14 +117,14 @@ final class HandEvaluator {
         return 0;
     }
 
-    private static List<Card> sortedByValue(List<Card> cards) {
+    private static List<Card> sortByValue(List<Card> cards) {
         List<Card> sorted = new ArrayList<>(cards);
         sorted.sort(Comparator.comparingInt(Card::value));
         return sorted;
     }
 
     // Top card of a straight; ace counts as 5 in A-2-3-4-5.
-    private int straightTopValue(List<Card> straight) {
+    private int getStraightTopValue(List<Card> straight) {
         boolean hasAce = straight.stream().anyMatch(card -> card.rank() == Rank.ACE);
         boolean hasTwo = straight.stream().anyMatch(card -> card.rank() == Rank.TWO);
         if (hasAce && hasTwo) {
@@ -160,11 +160,11 @@ final class HandEvaluator {
     }
 
     private boolean isFourOfAKind(List<Card> hand) {
-        return rankCounts(hand).containsValue(4L);
+        return countRanks(hand).containsValue(4L);
     }
 
     private boolean isFullHouse(List<Card> hand) {
-        return sortedCounts(hand).equals(List.of(3L, 2L));
+        return getSortedRankCounts(hand).equals(List.of(3L, 2L));
     }
 
     private boolean isFlush(List<Card> hand) {
@@ -190,23 +190,23 @@ final class HandEvaluator {
     }
 
     private boolean isThreeOfAKind(List<Card> hand) {
-        return rankCounts(hand).containsValue(3L);
+        return countRanks(hand).containsValue(3L);
     }
 
     private boolean isTwoPair(List<Card> hand) {
-        return sortedCounts(hand).equals(List.of(2L, 2L, 1L));
+        return getSortedRankCounts(hand).equals(List.of(2L, 2L, 1L));
     }
 
     private boolean isOnePair(List<Card> hand) {
-        return rankCounts(hand).containsValue(2L);
+        return countRanks(hand).containsValue(2L);
     }
 
-    private static Map<Rank, Long> rankCounts(List<Card> hand) {
+    private static Map<Rank, Long> countRanks(List<Card> hand) {
         return hand.stream().collect(Collectors.groupingBy(Card::rank, Collectors.counting()));
     }
 
-    private static List<Long> sortedCounts(List<Card> hand) {
-        return rankCounts(hand).values().stream().sorted(Collections.reverseOrder()).toList();
+    private static List<Long> getSortedRankCounts(List<Card> hand) {
+        return countRanks(hand).values().stream().sorted(Collections.reverseOrder()).toList();
     }
 
 }

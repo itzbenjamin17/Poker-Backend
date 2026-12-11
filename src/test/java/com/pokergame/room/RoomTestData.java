@@ -159,6 +159,39 @@ final class RoomTestData {
         return room.handle(command, NOW, deck(""), TIMINGS);
     }
 
+    /** Handles a command at {@code at} with an unstacked deck and returns the next room, failing if it was refused. */
+    static Room handle(Room room, RoomCommand command, Instant at) {
+        return applied(outcome(room, command, at));
+    }
+
+    /** Handles a command at {@code at} with an unstacked deck and returns the outcome, applied or refused. */
+    static Outcome outcome(Room room, RoomCommand command, Instant at) {
+        return room.handle(command, at, deck(""), TIMINGS);
+    }
+
+    /** The timer firing for the event the room currently wants under {@code key}. */
+    static RoomCommand.TimerFired firing(Room room, ScheduledEventKey key) {
+        ScheduledEvent event = room.scheduledEvents().get(key);
+        if (event == null) {
+            throw new AssertionError("No event is scheduled under " + key + ".");
+        }
+        return new RoomCommand.TimerFired(event.type(), event.playerName(), event.timerVersion());
+    }
+
+    /** Fires the player's disconnect grace timer at {@link #NOW}. */
+    static Room fireGrace(Room room, String playerName) {
+        return handle(room, firing(room, ScheduledEventKey.disconnectGrace(playerName)));
+    }
+
+    /** The time the room wants the event of this type, which has no player. */
+    static Instant deadline(Room room, ScheduledEventType type) {
+        ScheduledEvent event = room.scheduledEvents().get(ScheduledEventKey.of(type));
+        if (event == null) {
+            throw new AssertionError("No " + type + " event is scheduled.");
+        }
+        return event.at();
+    }
+
     /** Fires the auto-advance timer until the all-in runout has dealt every street and settled the hand. */
     static Room runOut(Room room) {
         Room next = room;

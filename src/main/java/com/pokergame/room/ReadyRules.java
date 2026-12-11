@@ -17,21 +17,21 @@ final class ReadyRules {
 
     /** Marks a player ready; the next hand starts once everyone who can play is ready. */
     static Outcome markReady(Room room, PlayerReady command, Instant now, Deck freshDeck, RoomTimings timings) {
-        Optional<Rejected> refused = validateReady(room, command.playerName());
+        Optional<Rejected> refused = validateReady(room, command.playerName(), now);
         if (refused.isPresent()) {
             return refused.get();
         }
-        Room ready = withReadyMark(room, command.playerName(), true);
+        Room ready = withReadyMark(room, command.playerName(), true, now, timings);
         return new Applied(completeCountdownIfEveryoneReady(ready, now, freshDeck, timings), List.of());
     }
 
     /** Takes back a player's ready mark. */
-    static Outcome markUnready(Room room, PlayerUnready command) {
-        Optional<Rejected> refused = validateUnready(room, command.playerName());
+    static Outcome markUnready(Room room, PlayerUnready command, Instant now, RoomTimings timings) {
+        Optional<Rejected> refused = validateUnready(room, command.playerName(), now);
         if (refused.isPresent()) {
             return refused.get();
         }
-        return new Applied(withReadyMark(room, command.playerName(), false), List.of());
+        return new Applied(withReadyMark(room, command.playerName(), false, now, timings), List.of());
     }
 
     /** Opens the ready countdown after the round-end pause, or starts the next hand when the countdown ends. */
@@ -48,11 +48,10 @@ final class ReadyRules {
         return new Applied(next, List.of());
     }
 
-    /** Opens the ready gate after a settled hand. */
-    static Room afterShowdown(Room room, Instant now, RoomTimings timings) {
-        if (game(room).gameDecided()) {
-            // ticket 07: one player holds every chip, so the game ends instead
-            return room;
+    /** Opens the ready gate after a settled hand, or ends the game a little later if one player has every chip. */
+    static Room onHandSettled(Room room, Instant now, RoomTimings timings) {
+        if (getGame(room).gameDecided()) {
+            return room.withEventScheduled(ScheduledEventType.GAME_END, now.plus(timings.finalShowdownDisplayDelay()));
         }
         if (timings.roundEndDisplayDelay().isZero()) {
             return openReadyGate(room, now, timings);
@@ -62,10 +61,10 @@ final class ReadyRules {
 
     /** Opens the ready countdown, or waits for players when fewer than two can play. */
     static Room openReadyGate(Room room, Instant now, RoomTimings timings) {
-        if (readyEligibleCount(room) < 2) {
+        if (countReadyEligiblePlayers(room) < 2) {
             return waitForPlayers(room).withoutEvent(ScheduledEventType.READY_TIMEOUT);
         }
-        Game counting = game(room).withEachPlayer(player -> player.withReady(false))
+        Game counting = getGame(room).withEachPlayer(player -> player.withReady(false))
                 .withReadyGate(ReadyGateState.COUNTING_DOWN);
         return room.withGame(counting)
                 .withEventScheduled(ScheduledEventType.READY_TIMEOUT, now.plus(timings.readyCountdown()));
@@ -73,63 +72,68 @@ final class ReadyRules {
 
     /** Starts the next hand if everyone who can play is ready. */
     static Room completeCountdownIfEveryoneReady(Room room, Instant now, Deck freshDeck, RoomTimings timings) {
-        if (game(room).readyGate() == ReadyGateState.COUNTING_DOWN && allEligiblePlayersReady(room)) {
+        if (getGame(room).readyGate() == ReadyGateState.COUNTING_DOWN && areAllEligiblePlayersReady(room)) {
             return completeCountdown(room, now, freshDeck, timings);
         }
         return room;
     }
 
     /** Counts the players who can play the next hand. */
-    static int readyEligibleCount(Room room) {
-        return (int) game(room).players().stream().filter(player -> isReadyEligible(room, player)).count();
+    static int countReadyEligiblePlayers(Room room) {
+        return (int) getGame(room).players().stream().filter(player -> isReadyEligible(room, player)).count();
     }
 
-    private static Room withReadyMark(Room room, String playerName, boolean ready) {
-        return room.withGame(game(room).withPlayer(playerName, player -> player.withReady(ready)));
+    /** Closes the countdown to wait for players, clearing every ready mark. */
+    static Room waitForPlayers(Room room) {
+        return room.withGame(getGame(room).withEachPlayer(player -> player.withReady(false))
+                .withReadyGate(ReadyGateState.WAITING_FOR_PLAYERS));
+    }
+
+    // A change of mind counts as activity; marking the same thing twice does not.
+    private static Room withReadyMark(Room room, String playerName, boolean ready, Instant now, RoomTimings timings) {
+        if (getGame(room).player(playerName).orElseThrow().readyForNextHand() == ready) {
+            return room;
+        }
+        Room marked = room.withGame(getGame(room).withPlayer(playerName, player -> player.withReady(ready)));
+        return EndingRules.resetGameInactivity(marked, now, timings);
     }
 
     private static boolean isReadyEligible(Room room, Player player) {
-        return !player.out() && isConnected(room, player.name()) && player.chips() > 0;
+        return !player.out() && room.isConnected(player.name()) && player.chips() > 0;
     }
 
-    private static boolean isConnected(Room room, String playerName) {
-        return room.member(playerName).filter(Member::connected).isPresent();
-    }
-
-    private static boolean allEligiblePlayersReady(Room room) {
-        List<Player> eligible = game(room).players().stream().filter(player -> isReadyEligible(room, player))
+    private static boolean areAllEligiblePlayersReady(Room room) {
+        List<Player> eligible = getGame(room).players().stream().filter(player -> isReadyEligible(room, player))
                 .toList();
         return eligible.size() >= 2 && eligible.stream().allMatch(Player::readyForNextHand);
     }
 
-    private static Room waitForPlayers(Room room) {
-        return room.withGame(game(room).withEachPlayer(player -> player.withReady(false))
-                .withReadyGate(ReadyGateState.WAITING_FOR_PLAYERS));
-    }
-
-    private static Optional<Rejected> validateReady(Room room, String playerName) {
-        Optional<Rejected> outside = validateCountdown(room, playerName);
-        if (outside.isPresent() || isReadyEligible(room, game(room).player(playerName).orElseThrow())) {
+    private static Optional<Rejected> validateReady(Room room, String playerName, Instant now) {
+        Optional<Rejected> outside = validateCountdown(room, playerName, now);
+        if (outside.isPresent() || isReadyEligible(room, getGame(room).player(playerName).orElseThrow())) {
             return outside;
         }
-        if (!isConnected(room, playerName)) {
+        if (!room.isConnected(playerName)) {
             return Optional.of(new Rejected(RejectionCode.PLAYER_DISCONNECTED, "Reconnect before marking ready."));
         }
         return Optional.of(new Rejected(RejectionCode.NO_CHIPS, "You have no chips left, so you can't ready up."));
     }
 
-    private static Optional<Rejected> validateUnready(Room room, String playerName) {
-        Optional<Rejected> outside = validateCountdown(room, playerName);
-        if (outside.isPresent() || isReadyEligible(room, game(room).player(playerName).orElseThrow())) {
+    private static Optional<Rejected> validateUnready(Room room, String playerName, Instant now) {
+        Optional<Rejected> outside = validateCountdown(room, playerName, now);
+        if (outside.isPresent() || isReadyEligible(room, getGame(room).player(playerName).orElseThrow())) {
             return outside;
         }
         return Optional.of(new Rejected(RejectionCode.ILLEGAL_ACTION, "You can't change your ready status right now."));
     }
 
     // Shared by ready and unready: the countdown must be running and the player still in the game.
-    private static Optional<Rejected> validateCountdown(Room room, String playerName) {
+    private static Optional<Rejected> validateCountdown(Room room, String playerName, Instant now) {
         if (room.game().isEmpty()) {
             return Optional.of(new Rejected(RejectionCode.GAME_NOT_FOUND, "Game not found"));
+        }
+        if (EndingRules.hasGameExpired(room, now)) {
+            return Optional.of(new Rejected(RejectionCode.GAME_EXPIRED, EndingRules.GAME_EXPIRED_REASON));
         }
         Game game = room.game().get();
         if (game.readyGate() != ReadyGateState.COUNTING_DOWN) {
@@ -146,21 +150,21 @@ final class ReadyRules {
     }
 
     private static Room expireCountdown(Room room, Instant now, Deck freshDeck, RoomTimings timings) {
-        if (readyEligibleCount(room) < 2) {
+        if (countReadyEligiblePlayers(room) < 2) {
             return waitForPlayers(room);
         }
-        Room forced = room.withGame(game(room).withEachPlayer(player -> isReadyEligible(room, player)
+        Room forced = room.withGame(getGame(room).withEachPlayer(player -> isReadyEligible(room, player)
                 ? player.withReady(true) : player));
         return completeCountdown(forced, now, freshDeck, timings);
     }
 
     private static Room completeCountdown(Room room, Instant now, Deck freshDeck, RoomTimings timings) {
-        Room closed = room.withGame(game(room).withReadyGate(ReadyGateState.CLOSED))
+        Room closed = room.withGame(getGame(room).withReadyGate(ReadyGateState.CLOSED))
                 .withoutEvent(ScheduledEventType.READY_TIMEOUT);
         return DealingRules.startNewHand(closed, now, freshDeck, timings);
     }
 
-    private static Game game(Room room) {
+    private static Game getGame(Room room) {
         return room.game().orElseThrow();
     }
 }

@@ -128,7 +128,7 @@ class ShowdownResolverTest {
     }
 
     @Test
-    void givenThreeWaySplitWithTwoOddChips_whenDistributing_thenFirstTwoClockwiseFromDealerGetThem() {
+    void givenThreeWaySplitTwoOddChips_whenDistributing_thenFirstTwoAfterDealerGetThem() {
         Player a = player("a", HandRank.STRAIGHT);
         Player b = player("b", HandRank.STRAIGHT);
         Player c = player("c", HandRank.STRAIGHT);

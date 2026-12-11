@@ -138,7 +138,7 @@ There is no separate rules class: callers tell the room what happened. Only the 
 // on Room
 public Outcome handle(RoomCommand command, Instant now, Deck freshDeck, RoomTimings timings) {
     return switch (command) {
-        case StartGame s   -> DealingRules.firstHand(this, s, now, freshDeck, timings);
+        case StartGame s   -> DealingRules.startGame(this, s, now, freshDeck, timings);
         case PlayerReady r -> ReadyRules.markReady(this, r, now, freshDeck, timings);   // may start a hand
         case PlayerActed a -> BettingRules.apply(this, a, now, timings);              // ignores the deck
         // ...

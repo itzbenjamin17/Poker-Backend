@@ -21,13 +21,13 @@ public record RoomConfig(RoomSettings settings, Instant createdAt) {
     public RoomConfig {
         requireNonNull(settings, "settings must not be null");
         requireNonNull(createdAt, "createdAt must not be null");
-        violation(settings).ifPresent(reason -> {
+        findViolation(settings).ifPresent(reason -> {
             throw new IllegalArgumentException(reason);
         });
     }
 
     /** Returns the reason the settings break a game rule, if they do. */
-    static Optional<String> violation(RoomSettings settings) {
+    static Optional<String> findViolation(RoomSettings settings) {
         if (settings.roomName().isBlank()) {
             return Optional.of("Room name is required.");
         }

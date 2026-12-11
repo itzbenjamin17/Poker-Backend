@@ -52,7 +52,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenStackNoBiggerThanTheBigBlind_whenBlindsArePosted_thenThatPlayerIsAllInAndTheOtherOwesTheCall() {
+    void givenStackAtMostTheBigBlind_whenBlindsArePosted_thenItIsAllInAndTheOtherOwes() {
         Room room = RoomTestData.startedWith(RoomTestData.settings(6, 10), deck(""), "bob");
 
         assertThat(player(room, "alice").allIn()).isTrue();
@@ -72,7 +72,7 @@ class RoomBettingTest {
             SETTLED          | alice   |
             SETTLED          | bob     |
             """)
-    void givenTableState_whenListingLegalActions_thenOnlyTheCurrentPlayerHasChoicesThatFollowTheBet(
+    void givenTableState_whenListingLegalActions_thenOnlyTheCurrentPlayerHasChoices(
             Table table, String player, String expected) {
         Room room = table.build();
 
@@ -178,7 +178,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenRaise_whenApplied_thenRaiseChipsGoInAndTheNextMinimumRaiseIsTheFullIncrement() {
+    void givenRaise_whenApplied_thenChipsGoInAndTheNextMinRaiseIsTheFullIncrement() {
         Room room = act(headsUp(), "bob", RAISE, 45);
 
         assertThat(player(room, "bob").currentBet()).isEqualTo(50);
@@ -195,7 +195,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenFirstRaiseOfTheHand_whenAskingTheMinimumRaise_thenItIsWhatIsOwedPlusTheBigBlind() {
+    void givenFirstRaise_whenAskingTheMinRaise_thenItIsWhatIsOwedPlusTheBigBlind() {
         assertThat(headsUp().minRaise("bob")).isEqualTo(15);
     }
 
@@ -207,7 +207,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenRaiseThatDoesNotBeatTheHighestBet_whenActing_thenMinRaiseWithTheFullIncrementalMinimum() {
+    void givenRaiseNotAboveTheHighestBet_whenActing_thenMinRaiseWithTheFullMinimum() {
         Room room = act(headsUp(), "bob", RAISE, 25);
 
         assertThat(refusal(room, "alice", RAISE, 20)).isEqualTo(new Rejected(RejectionCode.MIN_RAISE,
@@ -215,7 +215,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenAllIn_whenApplied_thenTheWholeStackGoesInAndTheOpponentMayOnlyFoldOrGoAllIn() {
+    void givenAllIn_whenApplied_thenTheStackGoesInAndTheOpponentMayFoldOrGoAllIn() {
         Room room = act(headsUp(), "bob", ALL_IN);
 
         assertThat(player(room, "bob").chips()).isZero();
@@ -240,7 +240,7 @@ class RoomBettingTest {
             FLOP         | alice | BET   | 191 | INSUFFICIENT_CHIPS  | You only have 190 chips (you entered 191).
             FACING_BET   | bob   | CHECK | 0   | CHECK_NOT_AVAILABLE | You can't check: there's 20 to call. Call, raise or fold.
             """)
-    void givenActionTheRulesDoNotAllow_whenActing_thenRefusedWithItsCodeAndPlainWordsReason(
+    void givenDisallowedAction_whenActing_thenRefusedWithItsCodeAndPlainWordsReason(
             Table table, String player, PlayerAction action, int amount, RejectionCode code, String reason) {
         Room room = table.build();
 
@@ -250,7 +250,7 @@ class RoomBettingTest {
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = Table.class,
             names = {"FACING_BLIND", "BIG_BLIND_OPTION", "SHORT_STACK", "CLOSED_RAISE", "UNCONTESTABLE"})
-    void givenTableState_whenTryingEveryAction_thenOfferedActionsAreAcceptedAndOthersRefused(Table table) {
+    void givenTableState_whenTryingEveryAction_thenOnlyOfferedActionsAreAccepted(Table table) {
         Room room = table.build();
         Player player = game(room).currentPlayer().orElseThrow();
         List<PlayerAction> offered = room.legalActions(player.name());
@@ -271,7 +271,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenEveryOpponentAllIn_whenBettingOrRaising_thenRefusedBecauseNobodyCanContestIt() {
+    void givenEveryOpponentAllIn_whenBettingOrRaising_thenRefused() {
         // After bob folds the first hand, alice has 205 and bob 195; in the second hand alice has the button.
         Room table = withStacks(deck(""), stack("alice", 205), stack("bob", 195));
         Room room = act(act(table, "alice", CALL), "bob", ALL_IN);
@@ -314,7 +314,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenShortAllInAfterAFullRaise_whenTheRaiserActsAgain_thenBettingStaysClosedForThem() {
+    void givenShortAllInAfterAFullRaise_whenTheRaiserActsAgain_thenBettingStaysClosed() {
         Room room = withStacks(deck(""), stack("alice", 190), stack("bob", 350), stack("carol", 60));
         room = act(room, "carol", CALL);
         room = act(room, "alice", RAISE, 35);
@@ -365,7 +365,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenStackSmallerThanTheBigBlind_whenBetting_thenTheWholeStackIsAllowedButLessIsNot() {
+    void givenStackBelowTheBigBlind_whenBetting_thenOnlyTheWholeStackIsAllowed() {
         Room flop = tinyStacksOnTheFlop();
 
         assertThat(player(flop, "carol").chips()).isEqualTo(5);
@@ -404,7 +404,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenTwoShortAllInsThatAddUpToAFullRaise_whenTheRaiserActsAgain_thenBettingReopens() {
+    void givenShortAllInsMakingAFullRaise_whenTheRaiserActsAgain_thenBettingReopens() {
         Room table = withStacks(deck(""), stack("alice", 200), stack("bob", 490), stack("carol", 50),
                 stack("dave", 60));
         Room room = act(table, "bob", RAISE, 35);
@@ -418,7 +418,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenRaisingClosedByAShortAllIn_whenAShortStackGoesAllInForNoMoreThanTheBet_thenAllowedButADeepStackIsNot() {
+    void givenRaisingClosed_whenGoingAllInForNoMoreThanTheBet_thenOnlyAShortStackMay() {
         Room table = withStacks(deck(""), stack("alice", 200), stack("bob", 490), stack("carol", 50),
                 stack("dave", 60));
         Room room = act(table, "bob", RAISE, 45);
@@ -447,7 +447,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenBigBlindAllInFromTheBlindAndNothingOwed_whenTheHandStarts_thenTheCardsAreDealtOutWithoutATurn() {
+    void givenBigBlindAllInFromTheBlind_whenTheHandStarts_thenTheCardsAreDealtOut() {
         // Buy-in 10: after bob folds the first hand, alice has 15 and bob 5, so bob's big blind is all of it.
         Room first = RoomTestData.startedWith(RoomTestData.settings(6, 10), deck(""), "bob");
         Room settled = act(first, "bob", FOLD);
@@ -461,7 +461,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenBettorLeaves_whenOnlyOnePlayerCanStillAct_thenTheHighestBetIsCappedAndTheHandIsSettled() {
+    void givenBettorLeaves_whenOnlyOnePlayerCanAct_thenTheBetIsCappedAndTheHandSettles() {
         Room room = act(threeHanded(), "bob", RAISE, 100);
         room = act(room, "carol", FOLD);
 
@@ -487,7 +487,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenLastPlayerWhoCouldActLeaves_whenEveryoneLeftIsAllIn_thenTheCardsAreDealtOut() {
+    void givenLastActorLeaves_whenEveryoneLeftIsAllIn_thenTheCardsAreDealtOut() {
         Room room = act(threeHanded(), "bob", RAISE, 100);
         room = act(act(room, "carol", ALL_IN), "alice", CALL);
 
@@ -498,7 +498,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenOpponentLeaves_whenTheOnlyOneLeftToFaceIsAllIn_thenRaisingIsBlockedAndOnlyTheAllInIsOwed() {
+    void givenOpponentLeaves_whenOnlyAnAllInIsLeft_thenNoRaiseAndOnlyTheAllInIsOwed() {
         Room table = withStacks(deck(""), stack("alice", 190), stack("bob", 350), stack("carol", 60));
         Room room = act(table, "carol", ALL_IN);
         room = act(room, "alice", RAISE, 145);
@@ -513,7 +513,7 @@ class RoomBettingTest {
     }
 
     @Test
-    void givenSettledHandAfterARaise_whenAskingTheMinimumRaise_thenItFallsBackToTheBigBlind() {
+    void givenSettledHandAfterARaise_whenAskingTheMinRaise_thenItIsTheBigBlind() {
         Room room = act(headsUp(), "bob", RAISE, 45);
         assertThat(room.minRaise("bob")).isEqualTo(40);
 

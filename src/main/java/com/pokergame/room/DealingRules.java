@@ -18,7 +18,7 @@ final class DealingRules {
     }
 
     /** Lets the host start the game for everyone in the lobby and deals the first hand. */
-    static Outcome firstHand(Room room, StartGame command, Instant now, Deck freshDeck, RoomTimings timings) {
+    static Outcome startGame(Room room, StartGame command, Instant now, Deck freshDeck, RoomTimings timings) {
         if (!room.host().equals(command.playerName())) {
             return new Rejected(RejectionCode.NOT_HOST,
                     "Only the room host can start the game. Please ask the host to start.");
@@ -30,8 +30,9 @@ final class DealingRules {
             return new Rejected(RejectionCode.NOT_ENOUGH_PLAYERS,
                     "Need at least 2 players to start game. Please wait for more players to join.");
         }
-        Room started = room.withPhase(LobbyPhase.IN_GAME, Optional.of(seatMembers(room, freshDeck)))
-                .withoutEvent(ScheduledEventType.LOBBY_INACTIVITY);
+        Room started = EndingRules.resetGameInactivity(
+                room.withPhase(LobbyPhase.IN_GAME, Optional.of(seatMembers(room, freshDeck)))
+                        .withoutEvent(ScheduledEventType.LOBBY_INACTIVITY), now, timings);
         return new Applied(dealHand(started, 1, freshDeck, now, timings), List.of());
     }
 
@@ -59,7 +60,7 @@ final class DealingRules {
         Game dealt = postBlinds(dealHoleCards(moveButton(clearTable(knockedOut, freshDeck))), room.config().settings())
                 .withHandNumber(handNumber);
         Moved moved = BettingRules.moveOn(dealt);
-        return BettingRules.applyProgression(room.withGame(moved.game()), moved.progression(), now, timings);
+        return BettingRules.applyHandProgressionEvent(room.withGame(moved.game()), moved.event(), now, timings);
     }
 
     // A fresh deck, an empty board and no bets; the pot left from the last hand becomes the carry-over.
@@ -98,8 +99,8 @@ final class DealingRules {
     // bigger than its blind goes all-in.
     private static Game postBlinds(Game game, RoomSettings settings) {
         List<Player> active = game.activePlayers();
-        String smallBlind = smallBlindSeat(game, active).name();
-        String bigBlind = bigBlindSeat(game, active).name();
+        String smallBlind = getSmallBlindSeat(game, active).name();
+        String bigBlind = getBigBlindSeat(game, active).name();
         int smallBlindAmount = Math.min(game.player(smallBlind).orElseThrow().chips(), settings.smallBlind());
         Game posted = game.withChipsCommitted(smallBlind, smallBlindAmount);
         int bigBlindAmount = Math.min(posted.player(bigBlind).orElseThrow().chips(), settings.bigBlind());
@@ -110,15 +111,15 @@ final class DealingRules {
                 .withBetting(posted.betting().withHighestBet(highestBet));
     }
 
-    private static Player smallBlindSeat(Game game, List<Player> active) {
-        return active.get(smallBlindIndex(game, active));
+    private static Player getSmallBlindSeat(Game game, List<Player> active) {
+        return active.get(getSmallBlindIndex(game, active));
     }
 
-    private static Player bigBlindSeat(Game game, List<Player> active) {
-        return active.get((smallBlindIndex(game, active) + 1) % active.size());
+    private static Player getBigBlindSeat(Game game, List<Player> active) {
+        return active.get((getSmallBlindIndex(game, active) + 1) % active.size());
     }
 
-    private static int smallBlindIndex(Game game, List<Player> active) {
+    private static int getSmallBlindIndex(Game game, List<Player> active) {
         String dealer = game.seating().dealer().orElseThrow();
         int dealerIndex = active.stream().map(Player::name).toList().indexOf(dealer);
         return active.size() == 2 ? dealerIndex : (dealerIndex + 1) % active.size();

@@ -26,4 +26,9 @@ public record Member(String name, String membershipId, boolean connected) {
     public String toString() {
         return "Member[name=" + name + ", membershipId=<hidden>, connected=" + connected + "]";
     }
+
+    /** Returns a copy that is connected or not. */
+    Member withConnected(boolean newConnected) {
+        return new Member(name, membershipId, newConnected);
+    }
 }

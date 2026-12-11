@@ -1,8 +1,6 @@
 package com.pokergame.room;
 
-import com.pokergame.room.BettingRules.Moved;
 import com.pokergame.room.DomainEvent.MembershipEnded;
-import com.pokergame.room.DomainEvent.RoomClosed;
 import com.pokergame.room.Outcome.Applied;
 import com.pokergame.room.Outcome.Rejected;
 import com.pokergame.room.RoomCommand.JoinRoom;
@@ -11,7 +9,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 
 /** Joining and leaving a room, and passing the host on. */
@@ -20,8 +17,8 @@ final class LobbyRules {
     private LobbyRules() {
     }
 
-    /** Adds a player to the lobby. */
-    static Outcome join(Room room, JoinRoom command) {
+    /** Adds a player to the lobby; their disconnect grace runs until they open a WebSocket. */
+    static Outcome join(Room room, JoinRoom command, Instant now, RoomTimings timings) {
         if (room.phase() != LobbyPhase.LOBBY) {
             return new Rejected(RejectionCode.GAME_ALREADY_STARTED, "Cannot join room. The game has already started.");
         }
@@ -37,71 +34,75 @@ final class LobbyRules {
         }
         List<Member> members = new ArrayList<>(room.members());
         members.add(new Member(command.playerName(), command.membershipId(), false));
-        return new Applied(room.withMembers(members), List.of());
+        Room joined = room.withMembers(members)
+                .withGraceStarted(command.playerName(), now.plus(timings.disconnectGracePeriod()));
+        return new Applied(EndingRules.resetLobbyInactivity(joined, now, timings), List.of());
     }
 
-    /** Takes a player out of the room; the host leaving the lobby closes it. */
+    /**
+     * Takes a player out of the room. The host leaving the lobby closes it; leaving a game may end it by forfeit,
+     * and leaving a game past its inactivity deadline abandons it first.
+     */
     static Outcome leave(Room room, LeaveRoom command, Instant now, Deck freshDeck, RoomTimings timings) {
         Optional<Member> leaving = room.member(command.playerName());
         if (leaving.isEmpty()) {
             return new Applied(room, List.of());
         }
+        List<String> names = List.of(leaving.get().name());
         return switch (room.phase()) {
-            case LOBBY -> leaveLobby(room, leaving.get());
-            case IN_GAME -> leaveGame(room, leaving.get(), now, freshDeck, timings);
-            case FINISHED -> throw new UnsupportedOperationException("leaving a finished room");
+            case LOBBY -> leaveLobby(room, leaving.get(), now, timings);
+            case IN_GAME -> EndingRules.hasGameExpired(room, now)
+                    ? removeMembers(EndingRules.abandonGame(room, now, timings), names)
+                    : DepartureRules.removePlayersFromGame(room, names, ForfeitReason.PLAYER_LEFT, now, freshDeck,
+                            timings);
+            case FINISHED -> removeMembers(room, names);
         };
     }
 
-    // The host leaving closes the whole room, so its members and host stay as they were and only its timers
-    // stop.
-    private static Outcome leaveLobby(Room room, Member leaving) {
+    /** Takes a member out of the lobby and gives it a fresh inactivity deadline; the host leaving closes it. */
+    static Outcome leaveLobby(Room room, Member leaving, Instant now, RoomTimings timings) {
         if (room.host().equals(leaving.name())) {
-            return new Applied(room.withScheduledEvents(Map.of()),
-                    List.of(new RoomClosed(Optional.of(ClosedReason.HOST_LEFT))));
+            return EndingRules.closeRoom(room, Optional.of(ClosedReason.HOST_LEFT));
         }
         Room next = withoutMember(room, leaving.name()).withoutEvent(ScheduledEventKey.disconnectGrace(leaving.name()));
-        return new Applied(next, List.of(new MembershipEnded(leaving.name(), leaving.membershipId())));
+        return new Applied(EndingRules.resetLobbyInactivity(next, now, timings),
+                List.of(new MembershipEnded(leaving.name(), leaving.membershipId())));
     }
 
-    private static Outcome leaveGame(Room room, Member leaving, Instant now, Deck freshDeck, RoomTimings timings) {
-        Game game = room.game().orElseThrow();
-        if (game.handSettled() && game.gameDecided()) {
-            throw new UnsupportedOperationException("leaving a decided game");
+    /**
+     * Takes members out of a room whose game has started, passing the host on if they leave. A running game's
+     * room closes once nobody is left; a finished room stays until its review cleanup.
+     */
+    static Applied removeMembers(Room room, List<String> names) {
+        List<Member> leaving = room.members().stream().filter(member -> names.contains(member.name())).toList();
+        boolean nobodyLeft = leaving.size() == room.members().size();
+        if (nobodyLeft && room.phase() != LobbyPhase.FINISHED) {
+            return EndingRules.closeRoom(room, Optional.of(ClosedReason.HOST_LEFT));
         }
-        Optional<Player> seated = game.player(leaving.name());
-        if (seated.isPresent() && game.isContender(seated.get()) && game.countContenders() - 1 <= 1) {
-            throw new UnsupportedOperationException("forfeit on leaving");
+        Room next = nobodyLeft ? room : room.withHost(selectNextHost(room, names));
+        List<DomainEvent> events = new ArrayList<>();
+        for (Member member : leaving) {
+            next = withoutMember(next, member.name()).withoutEvent(ScheduledEventKey.disconnectGrace(member.name()));
+            events.add(new MembershipEnded(member.name(), member.membershipId()));
         }
-        Room next = withoutMember(room, leaving.name())
-                .withHost(selectNextHost(room, game, leaving.name()))
-                .withoutEvent(ScheduledEventKey.disconnectGrace(leaving.name()));
-        if (seated.isPresent()) {
-            Game left = BettingRules.withoutPlayer(game, leaving.name());
-            next = next.withGame(left);
-            if (left.phase() != GamePhase.SHOWDOWN) {
-                Moved moved = BettingRules.afterRemoval(left);
-                next = BettingRules.applyProgression(next.withGame(moved.game()), moved.progression(), now, timings);
-            }
-            next = ReadyRules.completeCountdownIfEveryoneReady(next, now, freshDeck, timings);
-        }
-        return new Applied(next, List.of(new MembershipEnded(leaving.name(), leaving.membershipId())));
+        return new Applied(next, events);
     }
 
     // The host stays if they are still here; otherwise the first remaining connected contender in join order
-    // takes over, then the first contender.
-    private static String selectNextHost(Room room, Game game, String departing) {
-        if (!room.host().equals(departing)) {
+    // takes over, then the first contender, then the first member.
+    private static String selectNextHost(Room room, List<String> departing) {
+        List<Member> remaining = room.members().stream()
+                .filter(member -> !departing.contains(member.name()))
+                .toList();
+        if (remaining.stream().anyMatch(member -> member.name().equals(room.host()))) {
             return room.host();
         }
-        List<Member> remaining = room.members().stream()
-                .filter(member -> !member.name().equals(departing))
-                .toList();
+        Game game = room.game().orElseThrow();
         return remaining.stream()
                 .filter(member -> member.connected() && isContender(game, member))
                 .findFirst()
                 .or(() -> remaining.stream().filter(member -> isContender(game, member)).findFirst())
-                .orElseThrow()
+                .orElse(remaining.getFirst())
                 .name();
     }
 

@@ -34,7 +34,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class RoomShowdownTest {
 
     @Test
-    void givenEveryoneElseFolds_whenTheHandEnds_thenTheLastPlayerWinsWithoutCardsAndTheUncalledBetComesBack() {
+    void givenEveryoneElseFolds_whenTheHandEnds_thenTheLastPlayerWinsAndGetsTheExcess() {
         Room room = act(RoomTestData.startedWith(deck(""), "bob"), "bob", RAISE, 45);
 
         Room settled = act(room, "alice", FOLD);
@@ -83,7 +83,7 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenTiedHandsAndAnOddPot_whenSplitting_thenTheOddChipGoesToTheFirstWinnerLeftOfTheButton() {
+    void givenTiedHandsAndAnOddPot_whenSplitting_thenTheOddChipGoesLeftOfTheButton() {
         // Bob has the button; carol posts the small blind and folds, so the pot of 25 splits between alice and bob.
         Room room = RoomTestData.startedWith(deck("2C 3D 2D 3C 4H 5H AS KS QS JS 10S"), "bob", "carol");
         room = act(room, "bob", CALL);
@@ -129,7 +129,7 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenAllInsOfDifferentSizes_whenTheRunoutEnds_thenMainAndSidePotsGoToTheirBestEligibleHands() {
+    void givenUnevenAllIns_whenTheRunoutEnds_thenEachPotGoesToItsBestEligibleHand() {
         // Carol (60) has the best hand, alice (190) the second best and bob the worst.
         Room room = withStacks(deck("KS KH QS QH AS AH 2C 7D 9C 3D 8S"),
                 stack("alice", 190), stack("bob", 350), stack("carol", 60));
@@ -168,7 +168,7 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenUncalledShove_whenTheRunoutEnds_thenTheExcessIsRefundedAndLeftOutOfThePotBreakdown() {
+    void givenUncalledShove_whenTheRunoutEnds_thenTheExcessIsRefundedNotShownAsAPot() {
         // Alice (205) shoves; bob (195) can only call all-in, so 10 of alice's chips are uncalled.
         Room room = withStacks(deck("2C 7D AS AH KD QC 9S 4H 3C"), stack("alice", 205), stack("bob", 195));
         room = act(act(room, "alice", ALL_IN), "bob", CALL);
@@ -187,7 +187,7 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenFoldedPlayersDeadMoney_whenTheLastBetIsFolded_thenDeadMoneyIsWonAndOnlyTheUnmatchedBetComesBack() {
+    void givenDeadMoney_whenTheLastBetIsFolded_thenItIsWonAndTheUnmatchedBetComesBack() {
         Room room = act(RoomTestData.startedWith(deck(""), "bob", "carol"), "bob", RAISE, 100);
         room = act(room, "carol", CALL);
         room = act(room, "alice", FOLD);
@@ -204,7 +204,7 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenAllInFacingAPendingCall_whenReadingThePot_thenLiveLayersShowAndNothingIsUncalled() {
+    void givenAllInFacingACall_whenReadingThePot_thenLiveLayersShowAndNothingIsUncalled() {
         Room room = withStacks(deck(""), stack("alice", 190), stack("bob", 350), stack("carol", 60));
         room = act(room, "carol", ALL_IN);
         room = act(room, "alice", CALL);
@@ -245,7 +245,7 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenFoldedChipsAtThreeLevels_whenTheTiedHandIsSplit_thenItIsOnePotWithNoOddChip() {
+    void givenFoldedChipsAtThreeLevels_whenSplitting_thenItIsOnePotWithNoOddChip() {
         // Six-handed: erin raises to 25, frank calls and folds on the flop, the blinds fold pre-flop, and alice
         // calls everything. Left unmerged, the 25 and 45 chip layers would each give out an odd chip.
         Room room = RoomTestData.startedWith(deck("2C 3D 2D 3C 4H 5H 4C 5C 6H 7H 6C 7C AS KS QS JS 10S"),
@@ -263,7 +263,7 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenFoldedAndDepartedChipsAboveTheOnlyAllIn_whenSettling_thenTheyJoinTheAllInPlayersPot() {
+    void givenFoldedChipsAboveTheOnlyAllIn_whenSettling_thenTheyJoinTheAllInPot() {
         // Carol (60) goes all-in; alice and bob bet more, then alice folds and bob leaves.
         Room room = withStacks(deck("2C 3D AS AH 7D 8D 9C JS 4H 5S QC"),
                 stack("alice", 190), stack("bob", 350), stack("carol", 60));
@@ -282,7 +282,7 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenFourAllInsOfDifferentSizes_whenTheRunoutEnds_thenThreePotsGoToTheirBestHandsAndTheExcessIsRefunded() {
+    void givenFourUnevenAllIns_whenTheRunoutEnds_thenThreePotsPaidAndExcessRefunded() {
         Room room = withStacks(deck("QS QH AS AH JS JH KS KH 2C 7D 9H 3S 4C"),
                 stack("alice", 200), stack("bob", 170), stack("carol", 240), stack("dave", 190));
         room = act(act(act(act(room, "bob", ALL_IN), "carol", ALL_IN), "dave", ALL_IN), "alice", ALL_IN);
@@ -298,7 +298,7 @@ class RoomShowdownTest {
 
     @ParameterizedTest(name = "seed {0}")
     @ValueSource(longs = {11, 12, 13, 14, 15, 16, 17, 18})
-    void givenRandomHandsWithAllInsFoldsAndDepartures_whenPlayed_thenThePotLayersAddUpAndNoChipIsLost(long seed) {
+    void givenRandomHands_whenPlayed_thenThePotLayersAddUpAndNoChipIsLost(long seed) {
         Random random = new Random(seed);
         Room room = RoomTestData.handle(RoomTestData.lobbyOf(RoomTestData.settings(6, 80), "bob", "carol", "dave",
                 "erin", "frank"), new StartGame("alice"), RoomTestData.shuffled(random));
