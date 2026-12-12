@@ -79,19 +79,9 @@ final class GameFlow {
         return completeCountdown(room.withGame(forced), now, freshDeck, timings);
     }
 
-    /**
-     * Decides what a player's return changes: a paused game's last contender wins it by forfeit, and a ready gate
-     * waiting for players may open.
-     */
-    static Room resumeAfterReconnect(Room room, String playerName, Instant now, RoomTimings timings) {
+    /** Decides what a player's return changes: a ready gate waiting for players opens once two can play. */
+    static Room resumeAfterReconnect(Room room, Instant now, RoomTimings timings) {
         Game game = room.game().orElseThrow();
-        if (game.disconnectedPause().isPresent()) {
-            DisconnectedPause pause = game.disconnectedPause().get();
-            if (game.getContenders().contains(playerName)) {
-                return endByForfeit(room, playerName, pause.forfeitedPlayers(), pause.reason(), now, timings);
-            }
-            return room;
-        }
         if (game.readyGate() == ReadyGateState.WAITING_FOR_PLAYERS && room.countReadyEligiblePlayers() >= 2) {
             return openReadyGate(room, now, timings);
         }
@@ -119,14 +109,11 @@ final class GameFlow {
 
     /**
      * Takes players out of a running game and the room, ending a game with nothing left to play first. If one
-     * player who can still win is left, the others forfeit: that player wins, or the game waits if they are away.
+     * player who can still win is left, the others forfeit and that player wins at once, connected or not.
      */
     static Applied removePlayers(Room room, List<String> names, ForfeitReason reason, Instant now, Deck freshDeck,
             RoomTimings timings) {
         Game game = room.game().orElseThrow();
-        if (game.paused()) {
-            return removePlayersWhilePaused(room, game, names);
-        }
         if (game.isMatchConcluded()) {
             return removeMembersOrCloseRoom(endGame(room, now, timings), names);
         }
@@ -135,12 +122,8 @@ final class GameFlow {
         List<String> staying = contenders.stream().filter(name -> !names.contains(name)).toList();
         boolean contenderLeaving = staying.size() < contenders.size();
         if (contenderLeaving && staying.size() == 1) {
-            String survivor = staying.getFirst();
-            if (room.isConnected(survivor)) {
-                return removeMembersOrCloseRoom(endByForfeit(room, survivor, leaving, Optional.of(reason), now, timings), names);
-            }
-            Room paused = room.stopGameTimers().pauseForDisconnectedSurvivor(leaving, reason);
-            return removeMembersOrCloseRoom(paused, names);
+            Room ended = endByForfeit(room, staying.getFirst(), leaving, Optional.of(reason), now, timings);
+            return removeMembersOrCloseRoom(ended, names);
         }
         Applied detached = removeMembersOrCloseRoom(room.withGame(game.removePlayers(leaving)), names);
         Room next = detached.next();
@@ -201,17 +184,5 @@ final class GameFlow {
     // Closes the countdown to wait for players, clearing every ready mark.
     private static Room waitForPlayers(Room room) {
         return room.withGame(room.game().orElseThrow().waitForPlayers());
-    }
-
-    // While the game waits for its disconnected contender, anyone who leaves only leaves; once nobody can win
-    // any more, the room closes.
-    private static Applied removePlayersWhilePaused(Room room, Game game, List<String> names) {
-        List<String> leavingContenders = game.getContenders().stream().filter(names::contains).toList();
-        Game marked = game.markOut(leavingContenders);
-        Room next = room.withGame(marked);
-        if (marked.getContenders().isEmpty()) {
-            return next.closeRoom(Optional.of(ClosedReason.HOST_LEFT));
-        }
-        return removeMembersOrCloseRoom(next, names);
     }
 }

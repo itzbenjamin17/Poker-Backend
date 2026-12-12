@@ -441,11 +441,6 @@ public record Room(
         return withGame(current.markUnready(playerName)).restartGameInactivity(now, timings);
     }
 
-    /** Returns a copy whose game waits for its one disconnected contender; the forfeited players are out. */
-    Room pauseForDisconnectedSurvivor(List<String> forfeited, ForfeitReason reason) {
-        return withGame(game.orElseThrow().pauseForDisconnectedSurvivor(forfeited, reason));
-    }
-
     /**
      * Returns a copy whose game is over after the final showdown, with the review's cleanup deadline set. The
      * caller has stopped the game timers.

@@ -324,7 +324,7 @@ final class RoomTestData {
                         Optional.empty()),
                 new Deck(cards(), 4), List.of(), 0, 0, Map.of(),
                 new BettingRound(0, false, Set.of(), 0, Map.of()), ReadyGateState.CLOSED,
-                Optional.empty(), false, Optional.empty(), gameEnd);
+                Optional.empty(), false, gameEnd);
     }
 
     /** A game end that names alice as the winner. */
@@ -354,8 +354,6 @@ final class RoomTestData {
                 Optional.of(new HandPayout(new HashMap<>(Map.of("alice", 15)), new HashMap<>(Map.of("bob", 2)),
                         new HashSet<>(List.of("alice")), 1, true)),
                 false,
-                Optional.of(new DisconnectedPause(Optional.of(ForfeitReason.DISCONNECTED),
-                        new ArrayList<>(List.of("carol")))),
                 Optional.of(new GameEnd(Optional.of("alice"), 395, true, false, Optional.of(GameEndReason.DISCONNECTED),
                         new ArrayList<>(List.of("bob")), "alice wins",
                         new ArrayList<>(List.of(new GameEnd.FinalStanding("alice", 395))),

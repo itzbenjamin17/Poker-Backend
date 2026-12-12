@@ -148,15 +148,6 @@ final class PersistenceTestData {
         return handle(room, new RoomCommand.ClaimWin("alice"));
     }
 
-    /** A heads-up game paused because alice disconnected and bob left, so she is the only player left. */
-    static Room buildPausedForDisconnectedSurvivor(String roomId) {
-        Room room = buildLobby(roomId, "bob");
-        room = handle(room, new RoomCommand.PlayerReconnected("bob"));
-        room = handle(room, new RoomCommand.StartGame("alice"), buildDeck(""));
-        room = handle(room, new RoomCommand.PlayerDisconnected("alice"));
-        return handle(room, new RoomCommand.LeaveRoom("bob"));
-    }
-
     /** Handles a command at {@link #NOW} with an unstacked deck and returns the next room. */
     static Room handle(Room room, RoomCommand command) {
         return handle(room, command, buildDeck(""));

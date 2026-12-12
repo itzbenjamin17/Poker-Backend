@@ -45,8 +45,6 @@ class RoomImmutabilityTest {
                 Arguments.of("Seating.handSeatOrder", game.seating().handSeatOrder()),
                 Arguments.of("BettingRound.actedPlayers", game.betting().actedPlayers()),
                 Arguments.of("HandPayout.winners", game.lastHandPayout().orElseThrow().winners()),
-                Arguments.of("DisconnectedPause.forfeitedPlayers",
-                        game.disconnectedPause().orElseThrow().forfeitedPlayers()),
                 Arguments.of("GameEnd.forfeitedPlayers", gameEnd.forfeitedPlayers()),
                 Arguments.of("GameEnd.finalStandings", gameEnd.finalStandings()),
                 Arguments.of("GameEnd.finalRoster", gameEnd.finalRoster()),

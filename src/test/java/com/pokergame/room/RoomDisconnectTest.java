@@ -31,7 +31,6 @@ import com.pokergame.room.RoomCommand.PlayerActed;
 import com.pokergame.room.RoomCommand.PlayerDisconnected;
 import com.pokergame.room.RoomCommand.PlayerReady;
 import com.pokergame.room.RoomCommand.PlayerReconnected;
-import com.pokergame.room.RoomCommand.ServerRestarted;
 import com.pokergame.room.RoomCommand.StartGame;
 import com.pokergame.room.RoomCommand.TimerFired;
 import java.time.Instant;
@@ -40,7 +39,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-/** Disconnect grace, reconnecting, and the forfeit that waits for a disconnected player, through {@link Room#handle}. */
+/** Disconnect grace, reconnecting, and the win of a player who is away when their last opponent goes. */
 @Tag("unit")
 class RoomDisconnectTest {
 
@@ -180,100 +179,111 @@ class RoomDisconnectTest {
     }
 
     @Test
-    void givenDisconnectedOpponent_whenTheOthersTurnRunsOut_thenTheGameWaitsForThem() {
-        Room room = pausedAfterAliceTimesOut();
+    void givenDisconnectedOpponent_whenTheOthersTurnRunsOut_thenTheDisconnectedPlayerWinsAtOnce() {
+        Room room = timeOutAliceWhileBobIsAway();
 
         Game game = game(room);
-        assertThat(room.phase()).isEqualTo(LobbyPhase.IN_GAME);
-        assertThat(room.members()).extracting(Member::name).containsExactly("bob");
-        assertThat(room.host()).isEqualTo("bob");
-        assertThat(player(room, "alice").out()).isTrue();
-        assertThat(game.disconnectedPause())
-                .contains(new DisconnectedPause(Optional.of(ForfeitReason.TURN_TIMEOUT), List.of("alice")));
-        assertThat(game.readyGate()).isEqualTo(ReadyGateState.WAITING_FOR_PLAYERS);
-        assertThat(game.gameOver()).isFalse();
-        assertThat(room.scheduledEvents().keySet()).containsExactly(ScheduledEventKey.disconnectGrace("bob"));
-    }
-
-    @Test
-    void givenDisconnectedOpponent_whenTheOtherLeaves_thenTheGameWaitsAndGraceRuns() {
-        Room disconnected = handle(RoomTestData.startedWith(deck(""), "bob"), new PlayerDisconnected("bob"));
-        ScheduledEvent grace = disconnected.scheduledEvents().get(ScheduledEventKey.disconnectGrace("bob"));
-
-        Room paused = handle(disconnected, new LeaveRoom("alice"));
-
-        assertThat(game(paused).disconnectedPause())
-                .contains(new DisconnectedPause(Optional.of(ForfeitReason.PLAYER_LEFT), List.of("alice")));
-        assertThat(paused.scheduledEvents().get(ScheduledEventKey.disconnectGrace("bob"))).isEqualTo(grace);
-    }
-
-    @Test
-    void givenPausedGame_whenTimersStartedBeforeThePauseFire_thenNothingChanges() {
-        Room started = act(RoomTestData.startedWith(deck(""), "bob"), "bob", CALL);
-        TimerFired inactivity = firing(started, ScheduledEventKey.of(GAME_INACTIVITY));
-        Room paused = pausedAfterAliceTimesOut();
-
-        assertThat(outcome(paused, inactivity)).isEqualTo(new Applied(paused, List.of()));
-    }
-
-    @Test
-    void givenPausedGame_whenTheMissingPlayerReturns_thenTheyWinByTheRecordedForfeit() {
-        Room paused = pausedAfterAliceTimesOut();
-
-        Room ended = handle(paused, new PlayerReconnected("bob"), LATER);
-
-        Game game = game(ended);
         GameEnd end = game.gameEnd().orElseThrow();
-        assertThat(ended.phase()).isEqualTo(LobbyPhase.FINISHED);
+        assertThat(room.phase()).isEqualTo(LobbyPhase.FINISHED);
         assertThat(end.winner()).contains("bob");
         assertThat(end.forfeit()).isTrue();
         assertThat(end.reason()).contains(GameEndReason.TURN_TIMEOUT);
         assertThat(end.forfeitedPlayers()).containsExactly("alice");
-        assertThat(player(ended, "bob").chips()).isEqualTo(210);
+        assertThat(player(room, "alice").out()).isTrue();
+        assertThat(player(room, "bob").chips()).isEqualTo(210);
         assertThat(game.pot()).isZero();
-        assertThat(game.disconnectedPause()).isEmpty();
-        assertThat(RoomTestData.deadline(ended, ScheduledEventType.CLEANUP))
-                .isEqualTo(LATER.plus(TIMINGS.gameEndDisplayDelay()));
+        assertThat(room.members()).extracting(Member::name).containsExactly("bob");
+        assertThat(room.host()).isEqualTo("bob");
+        assertThat(room.isConnected("bob")).isFalse();
+        assertThat(room.scheduledEvents().keySet()).containsExactlyInAnyOrder(
+                ScheduledEventKey.disconnectGrace("bob"), ScheduledEventKey.of(ScheduledEventType.CLEANUP));
+        assertThat(RoomTestData.deadline(room, ScheduledEventType.CLEANUP))
+                .isEqualTo(NOW.plus(TIMINGS.gameEndDisplayDelay()));
     }
 
     @Test
-    void givenPausedGameRestarted_whenTheMissingPlayerReturns_thenTheForfeitStillHolds() {
-        Room restarted = handle(pausedAfterAliceTimesOut(), new ServerRestarted(), LATER);
+    void givenDisconnectedOpponent_whenTheOtherLeaves_thenTheDisconnectedPlayerWinsAtOnce() {
+        Room disconnected = handle(RoomTestData.startedWith(deck(""), "bob"), new PlayerDisconnected("bob"));
+        ScheduledEvent grace = disconnected.scheduledEvents().get(ScheduledEventKey.disconnectGrace("bob"));
 
-        Room ended = handle(restarted, new PlayerReconnected("bob"), LATER);
+        Room ended = handle(disconnected, new LeaveRoom("alice"));
 
         GameEnd end = game(ended).gameEnd().orElseThrow();
-        assertThat(game(restarted).disconnectedPause()).isPresent();
-        assertThat(end.reason()).contains(GameEndReason.TURN_TIMEOUT);
+        assertThat(ended.phase()).isEqualTo(LobbyPhase.FINISHED);
+        assertThat(end.winner()).contains("bob");
+        assertThat(end.reason()).contains(GameEndReason.PLAYER_LEFT);
         assertThat(end.forfeitedPlayers()).containsExactly("alice");
+        assertThat(ended.members()).extracting(Member::name).containsExactly("bob");
+        assertThat(ended.scheduledEvents().get(ScheduledEventKey.disconnectGrace("bob"))).isEqualTo(grace);
     }
 
     @Test
-    void givenPausedGame_whenTheDisconnectedPlayersGraceRunsOut_thenTheRoomCloses() {
-        Room paused = pausedAfterAliceTimesOut();
+    void givenBothPlayersDisconnected_whenOnesGraceRunsOut_thenTheOtherWinsAtOnce() {
+        Room started = RoomTestData.startedWith(deck(""), "bob");
+        Room bothAway = handle(handle(started, new PlayerDisconnected("alice")), new PlayerDisconnected("bob"));
 
-        Applied applied = (Applied) outcome(paused, firing(paused, ScheduledEventKey.disconnectGrace("bob")));
+        Room ended = fireGrace(bothAway, "alice");
 
-        assertThat(applied.events()).containsExactly(new RoomClosed(Optional.of(ClosedReason.HOST_LEFT)));
-        assertThat(applied.next().scheduledEvents()).isEmpty();
+        GameEnd end = game(ended).gameEnd().orElseThrow();
+        assertThat(ended.phase()).isEqualTo(LobbyPhase.FINISHED);
+        assertThat(end.winner()).contains("bob");
+        assertThat(end.reason()).contains(GameEndReason.DISCONNECTED);
+        assertThat(end.forfeitedPlayers()).containsExactly("alice");
+        assertThat(ended.members()).extracting(Member::name).containsExactly("bob");
     }
 
     @Test
-    void givenPausedGameWithASpectator_whenTheSpectatorLeaves_thenTheGameStaysPaused() {
+    void givenDisconnectedOpponentAndABustedPlayer_whenTheOthersTurnRunsOut_thenTheBustedPlayerStays() {
         Room busted = runOut(act(act(act(RoomTestData.startedWith(deck(CAROL_BUSTS), "bob", "carol"),
                 "bob", FOLD), "carol", ALL_IN), "alice", CALL));
         // Heads-up now: alice has the button and acts first.
         Room nextHand = handle(RoomTestData.readyAll(busted, deck("")), new PlayerDisconnected("bob"));
-        Room paused = fire(nextHand, TURN_TIMEOUT);
 
-        Room left = handle(paused, new LeaveRoom("carol"));
+        Applied applied = (Applied) outcome(nextHand, firing(nextHand, ScheduledEventKey.of(TURN_TIMEOUT)));
 
+        Room ended = applied.next();
         assertThat(game(nextHand).currentPlayer()).map(Player::name).contains("alice");
-        assertThat(game(paused).paused()).isTrue();
-        assertThat(left.members()).extracting(Member::name).containsExactly("bob");
-        assertThat(game(left).disconnectedPause()).isEqualTo(game(paused).disconnectedPause());
-        assertThat(game(left).phase()).isEqualTo(game(paused).phase());
-        assertThat(left.scheduledEvents().keySet()).containsExactly(ScheduledEventKey.disconnectGrace("bob"));
+        assertThat(game(ended).gameEnd().orElseThrow().winner()).contains("bob");
+        assertThat(applied.events())
+                .containsExactly(new MembershipEnded("alice", RoomTestData.ALICE_MEMBERSHIP_ID));
+        assertThat(ended.members()).extracting(Member::name).containsExactly("bob", "carol");
+        assertThat(ended.phase()).isEqualTo(LobbyPhase.FINISHED);
+    }
+
+    @Test
+    void givenDisconnectedWinner_whenTheyReconnect_thenTheyAreStillTheWinnerOfTheFinishedGame() {
+        Room ended = timeOutAliceWhileBobIsAway();
+
+        Room back = handle(ended, new PlayerReconnected("bob"), LATER);
+
+        GameEnd end = game(back).gameEnd().orElseThrow();
+        assertThat(back).isEqualTo(ended);
+        assertThat(back.phase()).isEqualTo(LobbyPhase.FINISHED);
+        assertThat(end.winner()).contains("bob");
+        assertThat(end.finalRoster()).contains("bob");
+        assertThat(back.members()).extracting(Member::name).containsExactly("bob");
+    }
+
+    @Test
+    void givenDisconnectedWinner_whenTheirGraceRunsOut_thenOnlyTheGraceTimerGoes() {
+        Room ended = timeOutAliceWhileBobIsAway();
+
+        Room fired = fireGrace(ended, "bob");
+
+        assertThat(fired.members()).isEqualTo(ended.members());
+        assertThat(fired.game()).isEqualTo(ended.game());
+        assertThat(fired.scheduledEvents().keySet())
+                .containsExactly(ScheduledEventKey.of(ScheduledEventType.CLEANUP));
+    }
+
+    @Test
+    void givenDisconnectedWinner_whenTheCleanupTimerFires_thenTheRoomClosesWithNoReason() {
+        Room ended = timeOutAliceWhileBobIsAway();
+
+        Applied applied = (Applied) outcome(ended, firing(ended, ScheduledEventKey.of(ScheduledEventType.CLEANUP)));
+
+        assertThat(applied.events()).containsExactly(new RoomClosed(Optional.empty()));
+        assertThat(applied.next().scheduledEvents()).isEmpty();
     }
 
     @Test
@@ -338,7 +348,7 @@ class RoomDisconnectTest {
     }
 
     // Heads-up: bob calls and disconnects, then alice's turn runs out, so bob is the one contender left.
-    private static Room pausedAfterAliceTimesOut() {
+    private static Room timeOutAliceWhileBobIsAway() {
         Room room = act(RoomTestData.startedWith(deck(""), "bob"), "bob", CALL);
         room = handle(room, new PlayerDisconnected("bob"));
         return fire(room, TURN_TIMEOUT);

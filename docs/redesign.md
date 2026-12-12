@@ -464,7 +464,6 @@ The minimum before step 2 may start:
 #### Why it exists
 
 The old tests hold years of edge cases, many of them added with bug fixes. Some examples from the history:
-- the pending forfeit surviving a disconnected survivor's reconnect and a restart (`360e98a`);
 - CALL omitted for short stacks (`d41cd82`);
 - player names that differ only by case rejected at join (`59fbe48`);
 - disconnect grace expiring for eliminated players (`bbee000`);

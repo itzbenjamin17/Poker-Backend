@@ -78,7 +78,6 @@ class EncryptedWalStoreIT {
         saved.put("room-waiting", PersistenceTestData.buildWaitingForPlayers("room-waiting"));
         saved.put("room-forfeit", PersistenceTestData.buildForfeitedGame("room-forfeit"));
         saved.put("room-abandoned", PersistenceTestData.buildAbandonedGame("room-abandoned"));
-        saved.put("room-paused", PersistenceTestData.buildPausedForDisconnectedSurvivor("room-paused"));
         assertEveryRecordAndOptionalIsFilled(saved);
         EncryptedWalStore writer = openStore(directory);
         saved.forEach(writer::save);
@@ -1125,7 +1124,6 @@ class EncryptedWalStoreIT {
         GameEnd abandoned = rooms.get("room-abandoned").game().orElseThrow().gameEnd().orElseThrow();
         assertTrue(abandoned.abandoned());
         assertTrue(abandoned.winner().isEmpty());
-        assertTrue(rooms.get("room-paused").game().orElseThrow().disconnectedPause().isPresent());
     }
 
     // Fails the chosen step for every room while the reference holds a fault point.

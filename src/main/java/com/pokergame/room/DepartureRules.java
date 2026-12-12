@@ -54,8 +54,8 @@ final class DepartureRules {
     }
 
     /**
-     * Marks a player connected and stops their grace; a paused game's last contender wins it by forfeit, and a
-     * ready gate waiting for players may open. Nothing changes once the game is over.
+     * Marks a player connected and stops their grace; a ready gate waiting for players may open. Nothing changes
+     * once the game is over.
      */
     static Outcome reconnect(Room room, PlayerReconnected command, Instant now, RoomTimings timings) {
         String name = command.playerName();
@@ -66,7 +66,7 @@ final class DepartureRules {
         if (connected.game().isEmpty()) {
             return new Applied(connected, List.of());
         }
-        return new Applied(GameFlow.resumeAfterReconnect(connected, name, now, timings), List.of());
+        return new Applied(GameFlow.resumeAfterReconnect(connected, now, timings), List.of());
     }
 
     /**
