@@ -20,6 +20,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -28,7 +29,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
@@ -86,7 +86,7 @@ final class EncryptedWalStore implements RoomStore {
     private final JsonMapper mapper = createMapper();
     private final SecureRandom secureRandom = new SecureRandom();
     private final ConcurrentHashMap<String, Long> nextSequences = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, AtomicInteger> recordsSinceCompaction = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Integer> recordsSinceCompaction = new ConcurrentHashMap<>();
     private final Set<String> unsavedRooms = ConcurrentHashMap.newKeySet();
     private final Set<String> checkpointRooms = ConcurrentHashMap.newKeySet();
     // Rooms whose deletion tombstone is saved but whose WAL file is still there.
@@ -108,7 +108,7 @@ final class EncryptedWalStore implements RoomStore {
         this.compactAfterBytes = properties.compactAfterBytes();
         try {
             Files.createDirectories(this.directory);
-            if (!Files.isDirectory(this.directory) || !Files.isWritable(this.directory)) {
+            if (!Files.isWritable(this.directory)) {
                 throw new PersistenceException("Persistence directory is not writable");
             }
             cleanOrphanedCompactingFiles();
@@ -121,33 +121,37 @@ final class EncryptedWalStore implements RoomStore {
     public void save(String roomId, Room room) {
         requireNonNull(room, "room must not be null");
         validateRoomId(roomId);
+        tombstonedRooms.remove(roomId);
         try {
             writeState(roomId, new StoredRoom(false, room), true);
         } catch (RuntimeException failure) {
+            recordWriteFailure(roomId);
             logStorageUnavailable(roomId, failure);
         }
     }
 
     @Override
     public Map<String, Room> loadAll() {
+        cleanOrphanedCompactingFiles();
         Map<String, Room> rooms = new LinkedHashMap<>();
-        recoverAll().forEach((roomId, bytes) -> {
-            StoredRoom stored;
-            try {
-                stored = readStoredRoom(bytes);
-            } catch (PersistenceException e) {
-                quarantine(roomId, e.getMessage());
-                return;
+        try (var paths = Files.list(directory)) {
+            for (Path path : paths.filter(EncryptedWalStore::isWalFile)
+                    .sorted(Comparator.comparing(Path::toString)).toList()) {
+                String fileName = path.getFileName().toString();
+                String roomId = fileName.substring(0, fileName.length() - WAL_SUFFIX.length());
+                if (!VALID_ROOM_ID.matcher(roomId).matches()) {
+                    logger.warn("Ignoring {}: its name is not a room ID", fileName);
+                    continue;
+                }
+                Optional<Room> room = loadRoom(roomId);
+                if (room.isPresent()) {
+                    rooms.put(roomId, room.get());
+                }
             }
-            if (stored.deleted()) {
-                removeTombstonedWal(roomId);
-            } else if (!roomId.equals(stored.room().roomId())) {
-                quarantine(roomId, "The room ID does not match the WAL file name");
-            } else {
-                rooms.put(roomId, stored.room());
-            }
-        });
-        return Map.copyOf(rooms);
+        } catch (IOException e) {
+            throw new PersistenceException("Cannot enumerate persistence WALs", e);
+        }
+        return Collections.unmodifiableMap(rooms);
     }
 
     @Override
@@ -159,107 +163,15 @@ final class EncryptedWalStore implements RoomStore {
                 tombstonedRooms.add(roomId);
             }
             deleteWal(roomId);
-            tombstonedRooms.remove(roomId);
         } catch (RuntimeException failure) {
+            recordWriteFailure(roomId);
             logStorageUnavailable(roomId, failure);
         }
     }
 
+    // Sets a corrupted WAL aside as <roomId>.wal.corrupted and forgets the room, so other rooms are unaffected.
     @Override
     public void quarantine(String roomId, String reason) {
-        moveToQuarantine(roomId, reason);
-    }
-
-    @Override
-    public Set<String> unsavedRoomIds() {
-        return Set.copyOf(unsavedRooms);
-    }
-
-    // Appends an empty PREPARE record; a prepare with no commit after it is ignored on recovery.
-    private WalTransaction prepare(String roomId) {
-        return runOrRecordFailure(roomId, "Cannot write WAL for room " + roomId, () -> {
-            long sequence = nextSequence(roomId);
-            UUID transactionId = UUID.randomUUID();
-            append(roomId, sequence, transactionId, RecordType.PREPARE, new byte[0]);
-            nextSequences.put(roomId, sequence + 1);
-            return new WalTransaction(roomId, transactionId, sequence);
-        });
-    }
-
-    // Appends the COMMIT record that matches the prepared transaction, holding the saved room.
-    private void commit(WalTransaction transaction, byte[] payload) {
-        String roomId = transaction.roomId();
-        runOrRecordFailure(roomId, "Cannot write WAL for room " + roomId, () -> {
-            long sequence = transaction.prepareSequence() + 1;
-            append(roomId, sequence, transaction.transactionId(), RecordType.COMMIT, payload);
-            nextSequences.put(roomId, sequence + 1);
-        });
-    }
-
-    // Reads the latest committed room of a WAL, cutting off a half-written tail and marking the room for a checkpoint.
-    private Optional<byte[]> recoverLatest(String roomId) {
-        validateRoomId(roomId);
-        deleteCompactingFileQuietly(roomId);
-        Path path = walPath(roomId);
-        if (!Files.exists(path)) {
-            return Optional.empty();
-        }
-        return runOrRecordFailure(roomId, "Cannot read WAL for room " + roomId, () -> {
-            WalReadResult result = readWal(path, roomId);
-            repairIncompleteTail(path, roomId, result);
-            nextSequences.put(roomId, result.nextSequence());
-            return Optional.ofNullable(result.latestPayload());
-        });
-    }
-
-    // Recovers the latest committed room of every WAL. A corrupted file is quarantined and a file with nothing
-    // committed is removed, so healthy rooms still recover.
-    private Map<String, byte[]> recoverAll() {
-        cleanOrphanedCompactingFiles();
-        Map<String, byte[]> recovered = new LinkedHashMap<>();
-        try (var paths = Files.list(directory)) {
-            for (Path path : paths.filter(EncryptedWalStore::isWalFile)
-                    .sorted(Comparator.comparing(Path::toString)).toList()) {
-                String fileName = path.getFileName().toString();
-                String roomId = fileName.substring(0, fileName.length() - WAL_SUFFIX.length());
-                Optional<byte[]> latest;
-                try {
-                    latest = recoverLatest(roomId);
-                } catch (MissingPersistenceKeyException missingKey) {
-                    throw missingKey;
-                } catch (RuntimeException e) {
-                    logger.error("Corrupted WAL file detected during recovery for room {}: {}", roomId, e.getMessage());
-                    moveToQuarantine(roomId, e.getMessage());
-                    continue;
-                }
-                if (latest.isPresent()) {
-                    recovered.put(roomId, latest.get());
-                } else {
-                    logger.info("Cleaning up uncommitted WAL file for room {}", roomId);
-                    removeWalDuringRecovery(roomId);
-                }
-            }
-            return Map.copyOf(recovered);
-        } catch (IOException e) {
-            throw new PersistenceException("Cannot enumerate persistence WALs", e);
-        }
-    }
-
-    // Deletes the room's WAL and forgets everything about the room, even when its writes have been failing.
-    private void deleteWal(String roomId) {
-        validateRoomId(roomId);
-        runOrRecordFailure(roomId, "Cannot delete WAL for room " + roomId, () -> {
-            faultInjector.check(WalFaultPoint.BEFORE_DELETE, roomId);
-            Files.deleteIfExists(walPath(roomId));
-            Files.deleteIfExists(compactingPath(roomId));
-            forceDirectory();
-            clearRoomTracking(roomId);
-            logger.debug("WAL deleted room={}", roomId);
-        });
-    }
-
-    // Sets a corrupted WAL aside as <roomId>.wal.corrupted and forgets the room, so other rooms are unaffected.
-    private void moveToQuarantine(String roomId, String reason) {
         validateRoomId(roomId);
         Path wal = walPath(roomId);
         Path quarantinePath = corruptedPath(roomId);
@@ -267,7 +179,8 @@ final class EncryptedWalStore implements RoomStore {
         if (Files.exists(wal)) {
             try {
                 try {
-                    Files.move(wal, quarantinePath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    Files.move(wal, quarantinePath,
+                            StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 } catch (AtomicMoveNotSupportedException _) {
                     Files.move(wal, quarantinePath, StandardCopyOption.REPLACE_EXISTING);
                 }
@@ -281,20 +194,95 @@ final class EncryptedWalStore implements RoomStore {
         logger.error("Quarantined corrupted WAL file for room {}: {}", roomId, reason);
     }
 
+    @Override
+    public Set<String> unsavedRoomIds() {
+        return Set.copyOf(unsavedRooms);
+    }
+
+    // Appends an empty PREPARE record; a prepare with no commit after it is ignored on recovery.
+    private WalTransaction prepare(String roomId) {
+        long sequence = nextSequence(roomId);
+        UUID transactionId = UUID.randomUUID();
+        append(roomId, sequence, transactionId, RecordType.PREPARE, new byte[0]);
+        nextSequences.put(roomId, sequence + 1);
+        return new WalTransaction(roomId, transactionId, sequence);
+    }
+
+    // Appends the COMMIT record that matches the prepared transaction, holding the saved room.
+    private void commit(WalTransaction transaction, byte[] payload) {
+        String roomId = transaction.roomId();
+        long sequence = transaction.prepareSequence() + 1;
+        append(roomId, sequence, transaction.transactionId(), RecordType.COMMIT, payload);
+        nextSequences.put(roomId, sequence + 1);
+    }
+
+    // A corrupted file is quarantined, and a deleted room's file or one with nothing committed is removed, so the
+    // other rooms still load.
+    private Optional<Room> loadRoom(String roomId) {
+        Optional<StoredRoom> latest;
+        try {
+            latest = recoverLatest(roomId);
+        } catch (MissingPersistenceKeyException missingKey) {
+            throw missingKey;
+        } catch (RuntimeException e) {
+            logger.error("Corrupted WAL file detected during recovery for room {}: {}", roomId, e.getMessage());
+            quarantine(roomId, e.getMessage());
+            return Optional.empty();
+        }
+        if (latest.isEmpty()) {
+            logger.info("Cleaning up uncommitted WAL file for room {}", roomId);
+            removeWalDuringRecovery(roomId);
+            return Optional.empty();
+        }
+        StoredRoom stored = latest.get();
+        if (stored.deleted()) {
+            removeTombstonedWal(roomId);
+            return Optional.empty();
+        }
+        if (!roomId.equals(stored.room().roomId())) {
+            quarantine(roomId, "The room ID does not match the WAL file name");
+            return Optional.empty();
+        }
+        return Optional.of(stored.room());
+    }
+
+    // Reads the latest committed room of a WAL, cutting off a half-written tail and marking the room for a checkpoint.
+    private Optional<StoredRoom> recoverLatest(String roomId) {
+        validateRoomId(roomId);
+        Path path = walPath(roomId);
+        if (!Files.exists(path)) {
+            return Optional.empty();
+        }
+        WalReadResult result = readWal(path, roomId);
+        repairIncompleteTail(path, roomId, result);
+        nextSequences.put(roomId, result.nextSequence());
+        if (result.latestPayload() == null) {
+            return Optional.empty();
+        }
+        return Optional.of(readStoredRoom(result.latestPayload()));
+    }
+
+    // Deletes the room's WAL and forgets everything about the room, even when its writes have been failing.
+    private void deleteWal(String roomId) {
+        validateRoomId(roomId);
+        try {
+            faultInjector.check(WalFaultPoint.BEFORE_DELETE, roomId);
+            Files.deleteIfExists(walPath(roomId));
+            Files.deleteIfExists(compactingPath(roomId));
+            forceDirectory();
+        } catch (IOException e) {
+            throw new PersistenceException("Cannot delete WAL for room " + roomId, e);
+        }
+        clearRoomTracking(roomId);
+        logger.debug("WAL deleted room={}", roomId);
+    }
+
     private void clearRoomTracking(String roomId) {
         nextSequences.remove(roomId);
         recordsSinceCompaction.remove(roomId);
         checkpointRooms.remove(roomId);
         unsavedRooms.remove(roomId);
         tombstonedRooms.remove(roomId);
-    }
-
-    private boolean isHealthy(String roomId) {
-        return !unsavedRooms.contains(roomId);
-    }
-
-    private boolean requiresCheckpoint(String roomId) {
-        return checkpointRooms.contains(roomId);
     }
 
     // An unreadable file reports the largest size, so the size check forces a compaction that replaces it.
@@ -314,33 +302,28 @@ final class EncryptedWalStore implements RoomStore {
 
     // Appends one record, or writes a fresh WAL when the room needs a checkpoint, then compacts a long WAL.
     private void writeState(String roomId, StoredRoom stored, boolean mayCompact) {
-        byte[] payload = toBytes(roomId, stored);
+        byte[] payload = toBytes(stored);
         WalTransaction transaction = null;
-        if (isHealthy(roomId) && !requiresCheckpoint(roomId)) {
+        if (!checkpointRooms.contains(roomId)) {
             try {
                 transaction = prepare(roomId);
             } catch (RuntimeException prepareFailure) {
-                // The failure is recorded, so the checkpoint below repairs it.
+                // The checkpoint below replaces the whole WAL, so it repairs whatever the failed prepare left.
                 logStorageUnavailable(roomId, prepareFailure);
             }
         }
         if (transaction == null) {
             replaceWalWithCurrentState(roomId, payload);
-            recordsSinceCompaction.remove(roomId);
-            tombstonedRooms.remove(roomId);
             return;
         }
         commit(transaction, payload);
-        tombstonedRooms.remove(roomId);
         if (mayCompact && shouldCompact(roomId)) {
             replaceWalWithCurrentState(roomId, payload);
-            recordsSinceCompaction.remove(roomId);
         }
     }
 
     private boolean shouldCompact(String roomId) {
-        int records = recordsSinceCompaction.computeIfAbsent(roomId, _ -> new AtomicInteger())
-                .addAndGet(WAL_RECORDS_PER_SAVE);
+        int records = recordsSinceCompaction.merge(roomId, WAL_RECORDS_PER_SAVE, Integer::sum);
         return records >= compactAfterRecords || getWalSize(roomId) >= compactAfterBytes;
     }
 
@@ -365,11 +348,10 @@ final class EncryptedWalStore implements RoomStore {
                 roomId, failure.getClass().getSimpleName());
     }
 
-    private byte[] toBytes(String roomId, StoredRoom stored) {
+    private byte[] toBytes(StoredRoom stored) {
         try {
             return mapper.writeValueAsBytes(stored);
         } catch (JacksonException e) {
-            recordWriteFailure(roomId);
             throw new PersistenceException("Cannot encode room", e);
         }
     }
@@ -400,25 +382,28 @@ final class EncryptedWalStore implements RoomStore {
     private void replaceWalWithCurrentState(String roomId, byte[] latestPayload) {
         long startMs = System.currentTimeMillis();
         long bytesBefore = getWalSize(roomId);
-        runOrRecordFailure(roomId, "Cannot compact WAL for room " + roomId, () -> {
-            try {
-                Path replacement = compactingPath(roomId);
-                Files.deleteIfExists(replacement);
-                writeFreshWal(replacement, roomId, latestPayload);
-                faultInjector.check(WalFaultPoint.BEFORE_COMPACTION_REPLACE, roomId);
-                replaceAtomically(replacement, walPath(roomId));
-                forceDirectory();
-                nextSequences.put(roomId, SEQUENCE_AFTER_CHECKPOINT);
-                checkpointRooms.remove(roomId);
-                unsavedRooms.remove(roomId);
-                long bytesAfter = getWalSize(roomId);
-                long durationMs = System.currentTimeMillis() - startMs;
-                logger.info("WAL compacted room={} bytesBefore={} bytesAfter={} ms={}", roomId, bytesBefore, bytesAfter, durationMs);
-            } catch (IOException | RuntimeException e) {
-                deleteCompactingFileQuietly(roomId);
-                throw e;
-            }
-        });
+        try {
+            Path replacement = compactingPath(roomId);
+            Files.deleteIfExists(replacement);
+            writeFreshWal(replacement, roomId, latestPayload);
+            faultInjector.check(WalFaultPoint.BEFORE_COMPACTION_REPLACE, roomId);
+            replaceAtomically(replacement, walPath(roomId));
+            forceDirectory();
+        } catch (IOException e) {
+            deleteCompactingFileQuietly(roomId);
+            throw new PersistenceException("Cannot compact WAL for room " + roomId, e);
+        } catch (RuntimeException e) {
+            deleteCompactingFileQuietly(roomId);
+            throw e;
+        }
+        nextSequences.put(roomId, SEQUENCE_AFTER_CHECKPOINT);
+        recordsSinceCompaction.remove(roomId);
+        checkpointRooms.remove(roomId);
+        unsavedRooms.remove(roomId);
+        long bytesAfter = getWalSize(roomId);
+        long durationMs = System.currentTimeMillis() - startMs;
+        logger.info("WAL compacted room={} bytesBefore={} bytesAfter={} ms={}",
+                roomId, bytesBefore, bytesAfter, durationMs);
     }
 
     private long nextSequence(String roomId) {
@@ -431,7 +416,6 @@ final class EncryptedWalStore implements RoomStore {
         if (Files.exists(path)) {
             WalReadResult recovered = readWal(path, roomId);
             if (recovered.incompleteTail()) {
-                checkpointRooms.add(roomId);
                 throw new PersistenceException(NEEDS_CHECKPOINT_MESSAGE);
             }
             calculated = recovered.nextSequence();
@@ -507,7 +491,8 @@ final class EncryptedWalStore implements RoomStore {
                 if (bytes.remaining() < frameLength) {
                     incompleteTail = true;
                     validLength = (long) bytes.position() - FRAME_HEADER_BYTES;
-                    break; // The save file was cut off right at the end (like from a power outage), which is okay. We just ignore this last partial save.
+                    // A file cut off at the end (by a power outage, say) is fine: the last partial save is ignored.
+                    break;
                 }
                 ByteBuffer frame = bytes.slice(bytes.position(), frameLength);
                 bytes.position(bytes.position() + frameLength);
@@ -595,7 +580,8 @@ final class EncryptedWalStore implements RoomStore {
 
     private void writeFreshWal(Path path, String roomId, byte[] payload) throws IOException {
         UUID transactionId = UUID.randomUUID();
-        byte[] prepare = encodeFrame(roomId, CHECKPOINT_PREPARE_SEQUENCE, transactionId, RecordType.PREPARE, new byte[0]);
+        byte[] prepare = encodeFrame(
+                roomId, CHECKPOINT_PREPARE_SEQUENCE, transactionId, RecordType.PREPARE, new byte[0]);
         byte[] commit = encodeFrame(roomId, CHECKPOINT_COMMIT_SEQUENCE, transactionId, RecordType.COMMIT, payload);
         try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
             faultInjector.check(WalFaultPoint.BEFORE_PREPARE_WRITE, roomId);
@@ -669,7 +655,7 @@ final class EncryptedWalStore implements RoomStore {
 
     private void cleanOrphanedCompactingFiles() {
         try (var paths = Files.list(directory)) {
-            for (Path path : paths.filter(p -> p.getFileName().toString().endsWith(".compacting")).toList()) {
+            for (Path path : paths.filter(p -> p.getFileName().toString().endsWith(COMPACTING_SUFFIX)).toList()) {
                 try {
                     Files.deleteIfExists(path);
                     logger.info("Cleaned up orphaned compaction file: {}", path.getFileName());
@@ -695,36 +681,6 @@ final class EncryptedWalStore implements RoomStore {
         if (roomId == null || !VALID_ROOM_ID.matcher(roomId).matches()) {
             throw new PersistenceException("Invalid room ID for WAL path");
         }
-    }
-
-    private void runOrRecordFailure(String roomId, String ioFailureMessage, IoRunnable action) {
-        runOrRecordFailure(roomId, ioFailureMessage, () -> {
-            action.run();
-            return null;
-        });
-    }
-
-    private <T> T runOrRecordFailure(String roomId, String ioFailureMessage, IoAction<T> action) {
-        try {
-            return action.run();
-        } catch (IOException e) {
-            PersistenceException failure = new PersistenceException(ioFailureMessage, e);
-            recordWriteFailure(roomId);
-            throw failure;
-        } catch (RuntimeException e) {
-            recordWriteFailure(roomId);
-            throw e;
-        }
-    }
-
-    @FunctionalInterface
-    private interface IoRunnable {
-        void run() throws IOException;
-    }
-
-    @FunctionalInterface
-    private interface IoAction<T> {
-        T run() throws IOException;
     }
 
     private enum RecordType {

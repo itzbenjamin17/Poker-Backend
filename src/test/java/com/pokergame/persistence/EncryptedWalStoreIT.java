@@ -913,6 +913,18 @@ class EncryptedWalStoreIT {
     }
 
     @Test
+    void givenFileNameThatIsNotARoomId_whenLoaded_thenItIsLeftAloneAndOthersLoad() throws Exception {
+        Map<String, Room> healthy = saveHealthyLobbyAndGame(openStore(directory));
+        Path stray = directory.resolve("room-healthy-lobby - Copy.wal");
+        Files.write(stray, new byte[]{1, 2, 3});
+
+        Map<String, Room> loaded = openStore(directory).loadAll();
+
+        assertEquals(healthy, loaded);
+        assertTrue(Files.exists(stray));
+    }
+
+    @Test
     void givenEveryFileCorrupt_whenLoaded_thenAllAreQuarantinedAndNoRoomLoads() throws Exception {
         walFile.writeCheckpoint(directory.resolve("room-one.wal"), "room-one", "{".getBytes(StandardCharsets.UTF_8));
         walFile.writeCheckpoint(directory.resolve("room-two.wal"), "room-two", "[]".getBytes(StandardCharsets.UTF_8));

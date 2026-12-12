@@ -18,10 +18,10 @@ public interface RoomStore {
     void save(String roomId, Room room);
 
     /**
-     * Loads every saved room. A file that cannot be loaded, or whose room id differs from its file name, is
-     * quarantined and left out.
+     * Loads every saved room, ignoring files whose name is not a room id. A file that cannot be loaded, or whose
+     * room id differs from its file name, is quarantined and left out.
      *
-     * @return the rooms by room id
+     * @return the rooms by room id, in file name order
      * @throws PersistenceException if the save directory cannot be read or an encryption key is missing
      */
     Map<String, Room> loadAll();

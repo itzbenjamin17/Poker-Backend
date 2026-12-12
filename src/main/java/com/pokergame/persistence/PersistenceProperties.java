@@ -11,7 +11,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param enabled             whether games are saved to disk; keep it off for quick local testing
  * @param directory           the folder where saved poker games are stored
  * @param currentKeyId        the ID of the encryption key used to save new data
- * @param keys                all encryption keys as Base64 text, by ID; old keys are kept so older saves can still be read
+ * @param keys                all encryption keys as Base64 text, by ID; old keys are kept so older saves can still
+ *                            be read
  * @param compactAfterRecords how many saved records a room's save file may hold before it is compacted
  * @param compactAfterBytes   how large a room's save file may grow, in bytes, before it is compacted
  * @param retryIntervalMs     how long to wait, in milliseconds, between attempts to re-save rooms whose last save

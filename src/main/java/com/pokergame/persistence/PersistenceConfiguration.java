@@ -27,7 +27,8 @@ class PersistenceConfiguration {
     /** Logs the persistence settings at startup (never the keys themselves). */
     @PostConstruct
     void logStartupConfig() {
-        logger.info("Persistence config: enabled={}, directory={}, compactAfterRecords={}, compactAfterBytes={}, keyCount={}, currentKeyId={}",
+        logger.info("Persistence config: enabled={}, directory={}, compactAfterRecords={}, compactAfterBytes={}, "
+                        + "keyCount={}, currentKeyId={}",
                 properties.enabled(),
                 properties.directory(),
                 properties.compactAfterRecords(),
