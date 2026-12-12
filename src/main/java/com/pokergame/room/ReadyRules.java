@@ -69,7 +69,7 @@ final class ReadyRules {
             return Optional.of(new Rejected(RejectionCode.GAME_EXPIRED, Room.GAME_EXPIRED_REASON));
         }
         Game game = room.game().get();
-        if (!(game.stage() instanceof Stage.BetweenHands(_, ReadyGateState gate))
+        if (!(game.stage() instanceof Stage.BetweenHands(_, ReadyGateState gate, _))
                 || gate != ReadyGateState.COUNTING_DOWN) {
             return Optional.of(new Rejected(RejectionCode.READY_GATE_CLOSED, "The ready check has already closed."));
         }

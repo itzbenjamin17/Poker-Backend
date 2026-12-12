@@ -463,7 +463,7 @@ class RoomTimeTest {
         Room restarted = handle(ready, new ServerRestarted(), LATER);
 
         assertThat(restarted.members()).noneMatch(Member::connected);
-        assertThat(game(restarted).players()).noneMatch(Player::readyForNextHand);
+        assertThat(game(restarted).players()).noneMatch(p -> game(restarted).isReadyForNextHand(p.name()));
         assertThat(restarted.scheduledEvents().get(ScheduledEventKey.disconnectGrace("carol")).at())
                 .isEqualTo(LATER.plus(TIMINGS.disconnectGracePeriod()));
         assertThat(restarted.scheduledEvents()).containsKey(ScheduledEventKey.of(READY_TIMEOUT));

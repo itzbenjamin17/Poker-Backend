@@ -91,13 +91,13 @@ final class PersistenceTestData {
         return room;
     }
 
-    /** A hand that the two players after the blinds folded, so it was won without a showdown. */
+    /** A hand that the two players after the blinds folded, with alice marked ready for the next hand. */
     static Room buildFoldWin(String roomId) {
         Room room = buildHandInProgress(roomId);
         while (!requireGame(room).handSettled()) {
             room = act(room, requireGame(room).currentPlayer().orElseThrow().name(), PlayerAction.FOLD);
         }
-        return room;
+        return handle(room, new RoomCommand.PlayerReady("alice"));
     }
 
     /**

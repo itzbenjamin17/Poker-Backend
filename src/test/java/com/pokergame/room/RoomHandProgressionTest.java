@@ -304,7 +304,7 @@ class RoomHandProgressionTest {
         Room room = act(RoomTestData.startedWith(deck(""), "bob"), "bob", FOLD);
 
         assertThat(game(room).readyGate()).isEqualTo(ReadyGateState.COUNTING_DOWN);
-        assertThat(game(room).players()).noneMatch(Player::readyForNextHand);
+        assertThat(game(room).players()).noneMatch(p -> game(room).isReadyForNextHand(p.name()));
         assertThat(room.scheduledEvents().get(ScheduledEventKey.of(ScheduledEventType.READY_TIMEOUT)).at())
                 .isEqualTo(RoomTestData.NOW.plus(RoomTestData.TIMINGS.readyCountdown()));
         assertThat(room.scheduledEvents()).doesNotContainKey(ScheduledEventKey.of(ScheduledEventType.TURN_TIMEOUT));
@@ -316,12 +316,12 @@ class RoomHandProgressionTest {
         room = act(room, "carol", FOLD);
 
         Room aliceReady = handle(room, new PlayerReady("alice"));
-        assertThat(player(aliceReady, "alice").readyForNextHand()).isTrue();
-        assertThat(player(aliceReady, "bob").readyForNextHand()).isFalse();
+        assertThat(game(aliceReady).isReadyForNextHand("alice")).isTrue();
+        assertThat(game(aliceReady).isReadyForNextHand("bob")).isFalse();
         assertThat(game(aliceReady).handNumber()).isEqualTo(1);
 
         Room aliceUnready = handle(aliceReady, new PlayerUnready("alice"));
-        assertThat(player(aliceUnready, "alice").readyForNextHand()).isFalse();
+        assertThat(game(aliceUnready).isReadyForNextHand("alice")).isFalse();
 
         Room twoReady = handle(handle(aliceUnready, new PlayerReady("alice")), new PlayerReady("bob"));
         assertThat(game(twoReady).handNumber()).isEqualTo(1);
@@ -386,7 +386,7 @@ class RoomHandProgressionTest {
         assertThat(game.seating().dealer()).contains("alice");
         assertThat(player(settled, "alice").allIn()).isTrue();
         assertThat(player(settled, "bob").folded()).isTrue();
-        assertThat(game.players()).noneMatch(Player::folded).noneMatch(Player::readyForNextHand)
+        assertThat(game.players()).noneMatch(Player::folded).noneMatch(p -> game.isReadyForNextHand(p.name()))
                 .noneMatch(Player::allIn).noneMatch(Player::out)
                 .allMatch(p -> p.holeCards().size() == 2).allMatch(p -> p.handRank() == HandRank.NO_HAND);
         assertThat(player(next, "alice").currentBet()).as("only the new small blind").isEqualTo(5);
@@ -411,8 +411,8 @@ class RoomHandProgressionTest {
     @Test
     void givenHandWonByFolds_whenThePotIsPaid_thenNobodyHasTheTurn() {
         Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
-        room = act(room, game(room).seating().currentPlayer().orElseThrow(), FOLD);
-        room = act(room, game(room).seating().currentPlayer().orElseThrow(), FOLD);
+        room = act(room, game(room).currentPlayer().orElseThrow().name(), FOLD);
+        room = act(room, game(room).currentPlayer().orElseThrow().name(), FOLD);
 
         assertThat(game(room).handSettled()).isTrue();
         assertThat(game(room).currentPlayer()).isEmpty();
@@ -432,8 +432,8 @@ class RoomHandProgressionTest {
     @Test
     void givenNewHandDealt_whenTheBettingStarts_thenSomeoneHasTheTurnAgain() {
         Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
-        room = act(room, game(room).seating().currentPlayer().orElseThrow(), FOLD);
-        room = act(room, game(room).seating().currentPlayer().orElseThrow(), FOLD);
+        room = act(room, game(room).currentPlayer().orElseThrow().name(), FOLD);
+        room = act(room, game(room).currentPlayer().orElseThrow().name(), FOLD);
 
         Room next = RoomTestData.readyAll(room, deck(""));
 

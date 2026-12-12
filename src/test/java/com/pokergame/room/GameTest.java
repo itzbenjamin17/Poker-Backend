@@ -21,7 +21,7 @@ class GameTest {
     }
 
     private static Player player(String name) {
-        return new Player(name, 100, 0, false, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(name, 100, 0, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 
     private static Game withPlayers(Game g, List<Player> players) {

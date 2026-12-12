@@ -202,16 +202,15 @@ class ShowdownResolverTest {
     }
 
     private static Player player(String name, HandRank rank, List<Card> bestHand) {
-        return new Player(name, 0, 0, false, false, false, false, List.of(), bestHand, rank);
+        return new Player(name, 0, 0, false, false, false, List.of(), bestHand, rank);
     }
 
     private static Player withHoleCards(String name, Card first, Card second) {
-        return new Player(name, 100, 0, false, false, false, false, List.of(first, second), List.of(), HandRank.NO_HAND);
+        return new Player(name, 100, 0, false, false, false, List.of(first, second), List.of(), HandRank.NO_HAND);
     }
 
     private static Seating seating(String dealer, String... seatOrder) {
-        return new Seating(List.of(seatOrder), Optional.of(dealer), Optional.empty(), Optional.empty(),
-                Optional.empty());
+        return new Seating(List.of(seatOrder), Optional.of(dealer), Optional.empty(), Optional.empty());
     }
 
     private static int chips(Distribution distribution, String name) {

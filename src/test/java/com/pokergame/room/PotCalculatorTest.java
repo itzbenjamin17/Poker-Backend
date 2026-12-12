@@ -381,7 +381,7 @@ class PotCalculatorTest {
 
     @Test
     void givenOutPlayerMarkedAllIn_whenBreakingDown_thenOnePot() {
-        Player outAllIn = new Player("o1", 0, 0, false, true, true, false, List.of(), List.of(), HandRank.NO_HAND);
+        Player outAllIn = new Player("o1", 0, 0, false, true, true, List.of(), List.of(), HandRank.NO_HAND);
         Player p1 = playerWithBet("p1", "Alice", 900, 100);
         Player p2 = playerWithBet("p2", "Bob", 900, 100);
         List<Player> active = List.of(outAllIn, p1, p2);
@@ -769,7 +769,7 @@ class PotCalculatorTest {
                     totalPot += contribution;
 
                     if (!departed) {
-                        Player pl = new Player(id, allIn ? 0 : 500, 0, folded, allIn, out, false, List.of(), List.of(), HandRank.NO_HAND);
+                        Player pl = new Player(id, allIn ? 0 : 500, 0, folded, allIn, out, List.of(), List.of(), HandRank.NO_HAND);
                         allPlayers.add(pl);
                         if (!folded && !out) {
                             activePlayers.add(pl);
@@ -820,30 +820,30 @@ class PotCalculatorTest {
     }
 
     private static Player outPlayer(String id, String name, int chips) {
-        return new Player(id, chips, 0, false, false, true, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(id, chips, 0, false, false, true, List.of(), List.of(), HandRank.NO_HAND);
     }
 
     private static Player player(String id, String name, int chips) {
-        return new Player(id, chips, 0, false, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(id, chips, 0, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 
     private static Player playerWithBet(String id, String name, int chips, int bet) {
-        return new Player(id, chips, bet, false, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(id, chips, bet, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 
     private static Player allInPlayer(String id, String name, int chips) {
-        return new Player(id, chips, 0, false, true, false, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(id, chips, 0, false, true, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 
     private static Player allInPlayerWithBet(String id, String name, int bet) {
-        return new Player(id, 0, bet, false, true, false, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(id, 0, bet, false, true, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 
     private static Player foldedPlayer(String id, String name, int chips) {
-        return new Player(id, chips, 0, true, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(id, chips, 0, true, false, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 
     private static Player foldedPlayerWithBet(String id, String name, int chips, int bet) {
-        return new Player(id, chips, bet, true, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(id, chips, bet, true, false, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 }

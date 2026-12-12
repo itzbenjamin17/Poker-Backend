@@ -34,10 +34,10 @@ public record Game(
     private static final String ABANDONED_MESSAGE = "Game abandoned due to inactivity.";
 
     /**
-     * Copies the collections and checks that the numbers, player names, stage and turn agree.
+     * Copies the collections and checks that the numbers, player names, stage, turn and ready marks agree.
      *
-     * @throws IllegalArgumentException if a number is out of range, two players share a name, or the turn
-     *                                  disagrees with the stage
+     * @throws IllegalArgumentException if a number is out of range, two players share a name, or the turn or a
+     *                                  ready mark names someone not in the game
      */
     public Game {
         if (handNumber < 1) {
@@ -62,21 +62,24 @@ public record Game(
                 throw new IllegalArgumentException("Duplicate player in game: " + player.name());
             }
         }
-        if (stage instanceof Stage.TurnToAct) {
-            String turn = seating.currentPlayer()
-                    .orElseThrow(() -> new IllegalArgumentException("TurnToAct needs a current player."));
+        if (stage instanceof Stage.TurnToAct(_, String turn)) {
             if (players.stream().noneMatch(player -> player.name().equals(turn))) {
                 throw new IllegalArgumentException("Current player is not in the game: " + turn);
             }
-        } else if (seating.currentPlayer().isPresent()) {
-            throw new IllegalArgumentException("Only TurnToAct can have a current player.");
+        }
+        if (stage instanceof Stage.BetweenHands(_, _, Set<String> readyPlayers)) {
+            for (String readyName : readyPlayers) {
+                if (players.stream().noneMatch(player -> player.name().equals(readyName))) {
+                    throw new IllegalArgumentException("Ready player is not in the game: " + readyName);
+                }
+            }
         }
     }
 
     /** Returns the street being played, {@link GamePhase#SHOWDOWN} between hands, or the phase the game ended on. */
     public GamePhase phase() {
         return switch (stage) {
-            case Stage.TurnToAct(GamePhase street) -> street;
+            case Stage.TurnToAct(GamePhase street, _) -> street;
             case Stage.RunningOut(GamePhase street) -> street;
             case Stage.BetweenHands _ -> GamePhase.SHOWDOWN;
             case Stage.InReview(_, GamePhase endPhase, _) -> endPhase;
@@ -85,13 +88,13 @@ public record Game(
 
     /** Returns the ready gate state between hands, or {@link ReadyGateState#CLOSED} in any other stage. */
     public ReadyGateState readyGate() {
-        return stage instanceof Stage.BetweenHands(_, ReadyGateState gate) ? gate : ReadyGateState.CLOSED;
+        return stage instanceof Stage.BetweenHands(_, ReadyGateState gate, _) ? gate : ReadyGateState.CLOSED;
     }
 
     /** Returns the payout of the settled hand, or empty while a hand is still in play. */
     public Optional<HandPayout> lastHandPayout() {
         return switch (stage) {
-            case Stage.BetweenHands(HandPayout payout, _) -> Optional.of(payout);
+            case Stage.BetweenHands(HandPayout payout, _, _) -> Optional.of(payout);
             case Stage.InReview(_, _, Optional<HandPayout> payout) -> payout;
             case Stage.TurnToAct _, Stage.RunningOut _ -> Optional.empty();
         };
@@ -124,7 +127,14 @@ public record Game(
 
     /** Returns the player whose turn it is. */
     public Optional<Player> currentPlayer() {
-        return seating.currentPlayer().flatMap(this::player);
+        return stage instanceof Stage.TurnToAct(_, String turn) ? player(turn) : Optional.empty();
+    }
+
+    /** Tells whether the named player has marked ready for the next hand. */
+    public boolean isReadyForNextHand(String playerName) {
+        requireNonNull(playerName, "playerName must not be null");
+        return stage instanceof Stage.BetweenHands(_, _, Set<String> readyPlayers)
+                && readyPlayers.contains(playerName);
     }
 
     /** Tells whether the current hand has been paid out. */
@@ -259,10 +269,9 @@ public record Game(
     /** Creates the game of these players, each with the buy-in and no cards, the button on the first seat. */
     static Game seatPlayers(List<String> names, int buyIn, Deck deck) {
         List<Player> players = names.stream().map(name -> Player.seated(name, buyIn)).toList();
-        Seating seating = new Seating(names, Optional.of(names.getFirst()), Optional.empty(), Optional.empty(),
-                Optional.of(names.getFirst()));
-        return new Game(1, 1, new Stage.TurnToAct(GamePhase.PRE_FLOP), players, seating, deck, List.of(), 0, 0,
-                Map.of(), BettingRound.start());
+        Seating seating = new Seating(names, Optional.of(names.getFirst()), Optional.empty(), Optional.empty());
+        return new Game(1, 1, new Stage.TurnToAct(GamePhase.PRE_FLOP, names.getFirst()), players, seating, deck,
+                List.of(), 0, 0, Map.of(), BettingRound.start());
     }
 
     /**
@@ -328,7 +337,7 @@ public record Game(
      */
     Game dealNextStreet() {
         return switch (stage) {
-            case Stage.TurnToAct(GamePhase street) -> dealStreetAfter(street);
+            case Stage.TurnToAct(GamePhase street, _) -> dealStreetAfter(street);
             case Stage.RunningOut(GamePhase street) -> dealStreetAfter(street);
             case Stage.BetweenHands _, Stage.InReview _ ->
                     throw new IllegalStateException("No street follows the showdown.");
@@ -344,9 +353,9 @@ public record Game(
         if (showdownPlayers.isEmpty()) {
             // Everyone still in the hand left.
             HandPayout payout = new HandPayout(Map.of(), Map.of(), Set.of(), pot, false);
-            return new Game(handNumber, stateRevision, new Stage.BetweenHands(payout, ReadyGateState.CLOSED),
-                    players, seating.clearTurn(), deck, communityCards, pot, carryOverPot, Map.of(),
-                    clearedBetting);
+            return new Game(handNumber, stateRevision,
+                    new Stage.BetweenHands(payout, ReadyGateState.CLOSED, Set.of()),
+                    players, seating, deck, communityCards, pot, carryOverPot, Map.of(), clearedBetting);
         }
         boolean wentToShowdown = showdownPlayers.size() > 1;
         Game evaluated = this;
@@ -361,17 +370,15 @@ public record Game(
         ShowdownResolver.Distribution distribution = ShowdownResolver.distribute(
                 allocations, evaluated.players, evaluated.seating, wentToShowdown);
         return new Game(handNumber, stateRevision,
-                new Stage.BetweenHands(distribution.payout(), ReadyGateState.CLOSED),
-                distribution.players(), evaluated.seating.clearTurn(), evaluated.deck, evaluated.communityCards,
+                new Stage.BetweenHands(distribution.payout(), ReadyGateState.CLOSED, Set.of()),
+                distribution.players(), evaluated.seating, evaluated.deck, evaluated.communityCards,
                 distribution.payout().remainder(), evaluated.carryOverPot, Map.of(), clearedBetting);
     }
 
     /** Moves from betting to running the board out with nobody holding the turn. */
     Game clearTurn() {
         return switch (stage) {
-            case Stage.TurnToAct(GamePhase street) ->
-                    new Game(handNumber, stateRevision, new Stage.RunningOut(street), players, seating.clearTurn(),
-                            deck, communityCards, pot, carryOverPot, handContributions, betting);
+            case Stage.TurnToAct(GamePhase street, _) -> withStage(new Stage.RunningOut(street));
             case Stage.RunningOut _ -> this;
             case Stage.BetweenHands _, Stage.InReview _ ->
                     throw new IllegalStateException("No turn to clear in stage " + stage);
@@ -422,24 +429,34 @@ public record Game(
 
     /** Marks the player ready for the next hand. */
     Game markReady(String playerName) {
-        return withPlayer(player(playerName).orElseThrow().markReady());
+        Set<String> updated = new HashSet<>(listReadyPlayers());
+        updated.add(playerName);
+        return withReadyPlayers(updated);
     }
 
     /** Takes back the player's ready mark. */
     Game markUnready(String playerName) {
-        return withPlayer(player(playerName).orElseThrow().markUnready());
+        if (!isReadyForNextHand(playerName)) {
+            return this;
+        }
+        Set<String> updated = new HashSet<>(listReadyPlayers());
+        updated.remove(playerName);
+        return withReadyPlayers(updated);
     }
 
     /** Takes back every ready mark. */
     Game markEveryoneUnready() {
-        return withPlayers(players.stream().map(Player::markUnready).toList());
+        if (listReadyPlayers().isEmpty()) {
+            return this;
+        }
+        return withReadyPlayers(Set.of());
     }
 
     /** Marks the named players ready, because the countdown ran out. */
     Game forceReady(List<String> names) {
-        return withPlayers(players.stream()
-                .map(player -> names.contains(player.name()) ? player.markReady() : player)
-                .toList());
+        Set<String> updated = new HashSet<>(listReadyPlayers());
+        updated.addAll(names);
+        return withReadyPlayers(updated);
     }
 
     /** Ends the game after the final showdown: the chip leader wins and takes what is left in the pot. */
@@ -523,13 +540,16 @@ public record Game(
                 .map(player -> player.out() ? player : player.clearCurrentBet())
                 .toList();
         List<Player> active = cleared.stream().filter(player -> !player.out()).toList();
-        Seating nextSeating = seating.giveTurnTo(findNextToAct(active, seating.dealer()).name());
-        return new Game(handNumber, stateRevision, new Stage.TurnToAct(street), cleared, nextSeating, deck,
+        String firstTurn = findNextToAct(active, seating.dealer()).name();
+        return new Game(handNumber, stateRevision, new Stage.TurnToAct(street, firstTurn), cleared, seating, deck,
                 communityCards, pot, carryOverPot, handContributions, BettingRound.start());
     }
 
     private Game passTurn() {
-        return giveTurnTo(findNextToAct(activePlayers(), seating.currentPlayer()).name());
+        if (!(stage instanceof Stage.TurnToAct(_, String currentPlayer))) {
+            throw new IllegalStateException("Cannot pass turn in stage " + stage);
+        }
+        return giveTurnTo(findNextToAct(activePlayers(), Optional.of(currentPlayer)).name());
     }
 
     // The first player after `anchor`, going clockwise, who can still bet; if nobody can, the first one after it.
@@ -539,18 +559,28 @@ public record Game(
     }
 
     private Game giveTurnTo(String playerName) {
-        return withSeating(seating.giveTurnTo(playerName));
+        if (!(stage instanceof Stage.TurnToAct(GamePhase street, _))) {
+            throw new IllegalStateException("Cannot give turn in stage " + stage);
+        }
+        return withStage(new Stage.TurnToAct(street, playerName));
     }
 
     private Game removePlayer(String name) {
         List<Player> remaining = players.stream().filter(player -> !player.name().equals(name)).toList();
-        if (!seating.currentPlayer().equals(Optional.of(name))) {
-            return withPlayers(remaining);
+        if (stage instanceof Stage.TurnToAct(GamePhase street, String turn) && turn.equals(name)) {
+            List<Player> remainingActive = remaining.stream().filter(player -> !player.out()).toList();
+            String nextTurn = findNextToAct(remainingActive, Optional.of(name)).name();
+            return new Game(handNumber, stateRevision, new Stage.TurnToAct(street, nextTurn), remaining, seating,
+                    deck, communityCards, pot, carryOverPot, handContributions, betting);
         }
-        List<Player> remainingActive = remaining.stream().filter(player -> !player.out()).toList();
-        Seating nextSeating = seating.giveTurnTo(findNextToAct(remainingActive, Optional.of(name)).name());
-        return new Game(handNumber, stateRevision, stage, remaining, nextSeating, deck, communityCards, pot,
-                carryOverPot, handContributions, betting);
+        if (stage instanceof Stage.BetweenHands(HandPayout payout, ReadyGateState gate, Set<String> readyPlayers)
+                && readyPlayers.contains(name)) {
+            Set<String> nextReady = new HashSet<>(readyPlayers);
+            nextReady.remove(name);
+            return new Game(handNumber, stateRevision, new Stage.BetweenHands(payout, gate, nextReady), remaining,
+                    seating, deck, communityCards, pot, carryOverPot, handContributions, betting);
+        }
+        return withPlayers(remaining);
     }
 
     // Puts more of the player's chips into the pot; refuses an amount that is negative or more than their stack.
@@ -573,8 +603,9 @@ public record Game(
         Player dealer = seating.clockwiseAfter(active, seating.dealer()).getFirst();
         int dealerIndex = active.indexOf(dealer);
         int firstTurn = active.size() == 2 ? dealerIndex : (dealerIndex + 3) % active.size();
-        Seating nextSeating = seating.moveButtonTo(dealer.name()).giveTurnTo(active.get(firstTurn).name());
-        return new Game(handNumber, stateRevision, new Stage.TurnToAct(GamePhase.PRE_FLOP), players, nextSeating,
+        Seating nextSeating = seating.moveButtonTo(dealer.name());
+        return new Game(handNumber, stateRevision,
+                new Stage.TurnToAct(GamePhase.PRE_FLOP, active.get(firstTurn).name()), players, nextSeating,
                 deck, communityCards, pot, carryOverPot, handContributions, betting);
     }
 
@@ -649,14 +680,26 @@ public record Game(
 
     private Game endAs(GameEnd end) {
         return new Game(handNumber, stateRevision, new Stage.InReview(end, phase(), lastHandPayout()),
-                players, seating.clearTurn(), deck, communityCards, pot, carryOverPot, handContributions, betting);
+                players, seating, deck, communityCards, pot, carryOverPot, handContributions, betting);
     }
 
     private Game withReadyGate(ReadyGateState newGate) {
-        if (stage instanceof Stage.BetweenHands(HandPayout payout, _)) {
-            return withStage(new Stage.BetweenHands(payout, newGate));
+        if (stage instanceof Stage.BetweenHands(HandPayout payout, _, Set<String> readyPlayers)) {
+            return withStage(new Stage.BetweenHands(payout, newGate, readyPlayers));
         }
         throw new IllegalStateException("Ready gate only exists between hands.");
+    }
+
+    // The players marked ready; nobody is ready outside the time between hands.
+    private Set<String> listReadyPlayers() {
+        return stage instanceof Stage.BetweenHands(_, _, Set<String> readyPlayers) ? readyPlayers : Set.of();
+    }
+
+    private Game withReadyPlayers(Set<String> newReadyPlayers) {
+        if (stage instanceof Stage.BetweenHands(HandPayout payout, ReadyGateState gate, _)) {
+            return withStage(new Stage.BetweenHands(payout, gate, newReadyPlayers));
+        }
+        throw new IllegalStateException("Ready marks only exist between hands.");
     }
 
     private PotCalculator.PotInputs potInputs() {

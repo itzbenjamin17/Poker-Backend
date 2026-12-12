@@ -16,7 +16,6 @@ public record Player(
         boolean folded,
         boolean allIn,
         boolean out,
-        boolean readyForNextHand,
         List<Card> holeCards,
         List<Card> bestHand,
         HandRank handRank) {
@@ -55,19 +54,18 @@ public record Player(
     @Override
     public String toString() {
         return "Player[name=" + name + ", chips=" + chips + ", currentBet=" + currentBet + ", folded=" + folded
-                + ", allIn=" + allIn + ", out=" + out + ", readyForNextHand=" + readyForNextHand
-                + ", holeCards=<hidden>, bestHand=<hidden>, handRank=" + handRank + "]";
+                + ", allIn=" + allIn + ", out=" + out + ", holeCards=<hidden>, bestHand=<hidden>, handRank="
+                + handRank + "]";
     }
 
     /** Creates a seated player with a full stack and no cards. */
     static Player seated(String name, int chips) {
-        return new Player(name, chips, 0, false, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(name, chips, 0, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 
     /** Returns a copy that has won {@code amount} more chips, from a pot or a refund of an uncalled bet. */
     Player winChips(int amount) {
-        return new Player(name, chips + amount, currentBet, folded, allIn, out, readyForNextHand, holeCards, bestHand,
-                handRank);
+        return new Player(name, chips + amount, currentBet, folded, allIn, out, holeCards, bestHand, handRank);
     }
 
     /**
@@ -80,49 +78,37 @@ public record Player(
             throw new IllegalArgumentException("Cannot pay " + amount + " from a stack of " + chips + ".");
         }
         int left = chips - amount;
-        return new Player(name, left, currentBet + amount, folded, allIn || left == 0, out, readyForNextHand,
-                holeCards, bestHand, handRank);
+        return new Player(name, left, currentBet + amount, folded, allIn || left == 0, out, holeCards, bestHand,
+                handRank);
     }
 
     /** Returns a copy that has folded. */
     Player fold() {
-        return new Player(name, chips, currentBet, true, allIn, out, readyForNextHand, holeCards, bestHand,
-                handRank);
+        return new Player(name, chips, currentBet, true, allIn, out, holeCards, bestHand, handRank);
     }
 
     /** Returns a copy whose current bet is back to 0, for a new betting round. */
     Player clearCurrentBet() {
-        return new Player(name, chips, 0, folded, allIn, out, readyForNextHand, holeCards, bestHand, handRank);
+        return new Player(name, chips, 0, folded, allIn, out, holeCards, bestHand, handRank);
     }
 
     /** Returns a copy that is out of the game. */
     Player markOut() {
-        return new Player(name, chips, currentBet, folded, allIn, true, readyForNextHand, holeCards, bestHand,
-                handRank);
-    }
-
-    /** Returns a copy that is ready for the next hand. */
-    Player markReady() {
-        return new Player(name, chips, currentBet, folded, allIn, out, true, holeCards, bestHand, handRank);
-    }
-
-    /** Returns a copy that is not ready for the next hand. */
-    Player markUnready() {
-        return new Player(name, chips, currentBet, folded, allIn, out, false, holeCards, bestHand, handRank);
+        return new Player(name, chips, currentBet, folded, allIn, true, holeCards, bestHand, handRank);
     }
 
     /** Returns a copy holding these hole cards. */
     Player receiveHoleCards(List<Card> cards) {
-        return new Player(name, chips, currentBet, folded, allIn, out, readyForNextHand, cards, bestHand, handRank);
+        return new Player(name, chips, currentBet, folded, allIn, out, cards, bestHand, handRank);
     }
 
     /** Returns a copy showing its evaluated best hand. */
     Player showBestHand(List<Card> cards, HandRank rank) {
-        return new Player(name, chips, currentBet, folded, allIn, out, readyForNextHand, holeCards, cards, rank);
+        return new Player(name, chips, currentBet, folded, allIn, out, holeCards, cards, rank);
     }
 
     /** Returns a copy cleared for a new hand: chips and the out mark stay, everything else resets. */
     Player clearForNewHand() {
-        return new Player(name, chips, 0, false, false, out, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(name, chips, 0, false, false, out, List.of(), List.of(), HandRank.NO_HAND);
     }
 }

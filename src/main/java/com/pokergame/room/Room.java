@@ -306,8 +306,10 @@ public record Room(
 
     /** Tells whether at least two players can play the next hand and all of them are marked ready. */
     boolean areAllEligiblePlayersReady() {
-        List<Player> eligible = game.orElseThrow().players().stream().filter(this::isReadyEligible).toList();
-        return eligible.size() >= 2 && eligible.stream().allMatch(Player::readyForNextHand);
+        Game current = game.orElseThrow();
+        List<Player> eligible = current.players().stream().filter(this::isReadyEligible).toList();
+        return eligible.size() >= 2 && eligible.stream()
+                .allMatch(player -> current.isReadyForNextHand(player.name()));
     }
 
     /** Returns the names of the players who can play the next hand, in seat order. */
@@ -418,7 +420,7 @@ public record Room(
     /** Marks the player ready; a change counts as activity, marking the same thing twice does not. */
     Room markReady(String playerName, Instant now, RoomTimings timings) {
         Game current = game.orElseThrow();
-        if (current.player(playerName).orElseThrow().readyForNextHand()) {
+        if (current.isReadyForNextHand(playerName)) {
             return this;
         }
         return withGame(current.markReady(playerName)).restartGameInactivity(now, timings);
@@ -427,7 +429,7 @@ public record Room(
     /** Takes back the player's ready mark; a change counts as activity, taking back nothing does not. */
     Room markUnready(String playerName, Instant now, RoomTimings timings) {
         Game current = game.orElseThrow();
-        if (!current.player(playerName).orElseThrow().readyForNextHand()) {
+        if (!current.isReadyForNextHand(playerName)) {
             return this;
         }
         return withGame(current.markUnready(playerName)).restartGameInactivity(now, timings);

@@ -115,14 +115,14 @@ record Room(String roomId, RoomConfig config, List<Member> members, String host,
 }
 
 sealed interface Stage {
-    record TurnToAct(GamePhase street) implements Stage {}                                  // street != SHOWDOWN; turn is set
-    record RunningOut(GamePhase street) implements Stage {}                                 // street != SHOWDOWN; AUTO_ADVANCE runs
-    record BetweenHands(HandPayout payout, ReadyGateState gate) implements Stage {}         // hand settled; gate decides next deal
+    record TurnToAct(GamePhase street, String currentPlayer) implements Stage {}                        // street != SHOWDOWN
+    record RunningOut(GamePhase street) implements Stage {}                                             // street != SHOWDOWN; AUTO_ADVANCE runs
+    record BetweenHands(HandPayout payout, ReadyGateState gate, Set<String> readyPlayers) implements Stage {}
     record InReview(GameEnd end, GamePhase phase, Optional<HandPayout> lastHandPayout) implements Stage {}
 }
 ```
 
-- **One stage value.** `Game` holds one `Stage` instead of separate `phase`, `readyGate`, `lastHandPayout`, `finalPotSettled` and `gameEnd` fields, and `Room` derives `LobbyPhase` from `game` and `stage`. `Game` requires `Seating.currentPlayer` to be present and seated exactly when the stage is `TurnToAct`.
+- **One stage value.** `Game` holds one `Stage` instead of separate `phase`, `readyGate`, `lastHandPayout`, `finalPotSettled` and `gameEnd` fields, and `Room` derives `LobbyPhase` from `game` and `stage`. The turn (`currentPlayer`) lives in `TurnToAct` and the ready marks (`readyPlayers`) live in `BetweenHands`; `Game` checks that every named player is in the game.
 
 - **Room settings.** `RoomSettings` holds what the creator chose: room name, player cap, blinds, buy-in and the hashed password. Its constructor checks only that no part is null, so `web` can always build one. `RoomConfig` is `RoomSettings` plus `createdAt`. `CreateRoom` carries `roomId`, the host's name and `membershipId`, and a `RoomSettings`. `Room.create` is the one place that refuses settings that break a game rule or have a blank room name (`INVALID_ROOM_SETTINGS`); the `RoomConfig` constructor repeats that check only as a last defence.
 - Every field is a record, an enum, a primitive, a `String`, an `Instant`, an `Optional` of one of these, or an unmodifiable collection. A unit test checks that every collection refuses changes.

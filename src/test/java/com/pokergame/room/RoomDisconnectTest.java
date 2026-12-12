@@ -55,7 +55,7 @@ class RoomDisconnectTest {
         Room disconnected = handle(ready, new PlayerDisconnected("alice"), LATER);
 
         assertThat(disconnected.isConnected("alice")).isFalse();
-        assertThat(player(disconnected, "alice").readyForNextHand()).isFalse();
+        assertThat(game(disconnected).isReadyForNextHand("alice")).isFalse();
         assertThat(disconnected.scheduledEvents().get(ScheduledEventKey.disconnectGrace("alice")).at())
                 .isEqualTo(LATER.plus(TIMINGS.disconnectGracePeriod()));
         assertThat(game(disconnected).readyGate()).isEqualTo(ReadyGateState.COUNTING_DOWN);

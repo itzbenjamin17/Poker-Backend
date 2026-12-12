@@ -64,7 +64,7 @@ final class GameFlow {
     /** Deals the next hand if the countdown is running and everyone who can play is ready. */
     static Room completeCountdownIfEveryoneReady(Room room, Instant now, Deck freshDeck, RoomTimings timings) {
         Game game = room.game().orElseThrow();
-        if (game.stage() instanceof Stage.BetweenHands(_, ReadyGateState gate)
+        if (game.stage() instanceof Stage.BetweenHands(_, ReadyGateState gate, _)
                 && gate == ReadyGateState.COUNTING_DOWN && room.areAllEligiblePlayersReady()) {
             return completeCountdown(room, now, freshDeck, timings);
         }
@@ -83,7 +83,7 @@ final class GameFlow {
     /** Decides what a player's return changes: a ready gate waiting for players opens once two can play. */
     static Room resumeAfterReconnect(Room room, Instant now, RoomTimings timings) {
         Game game = room.game().orElseThrow();
-        if (game.stage() instanceof Stage.BetweenHands(_, ReadyGateState gate)
+        if (game.stage() instanceof Stage.BetweenHands(_, ReadyGateState gate, _)
                 && gate == ReadyGateState.WAITING_FOR_PLAYERS && room.countReadyEligiblePlayers() >= 2) {
             return openReadyGate(room, now, timings);
         }

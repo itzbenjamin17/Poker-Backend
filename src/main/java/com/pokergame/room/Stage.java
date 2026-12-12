@@ -3,22 +3,27 @@ package com.pokergame.room;
 import static java.util.Objects.requireNonNull;
 
 import java.util.Optional;
+import java.util.Set;
 
 /** Where a running game is up to. */
 public sealed interface Stage {
 
     /** A street is being bet; {@code street} is never {@link GamePhase#SHOWDOWN}. */
-    record TurnToAct(GamePhase street) implements Stage {
+    record TurnToAct(GamePhase street, String currentPlayer) implements Stage {
 
         /**
-         * Checks that the street is present and not {@link GamePhase#SHOWDOWN}.
+         * Checks that the street is not {@link GamePhase#SHOWDOWN} and the current player is named.
          *
-         * @throws IllegalArgumentException if {@code street} is {@link GamePhase#SHOWDOWN}
+         * @throws IllegalArgumentException if {@code street} is {@link GamePhase#SHOWDOWN} or
+         *                                  {@code currentPlayer} is blank
          */
         public TurnToAct {
             requireNonNull(street, "street must not be null");
             if (street == GamePhase.SHOWDOWN) {
                 throw new IllegalArgumentException("TurnToAct street cannot be SHOWDOWN.");
+            }
+            if (currentPlayer == null || currentPlayer.isBlank()) {
+                throw new IllegalArgumentException("TurnToAct currentPlayer cannot be blank.");
             }
         }
     }
@@ -40,12 +45,13 @@ public sealed interface Stage {
     }
 
     /** The hand is paid out; the ready gate decides when the next one is dealt. */
-    record BetweenHands(HandPayout payout, ReadyGateState gate) implements Stage {
+    record BetweenHands(HandPayout payout, ReadyGateState gate, Set<String> readyPlayers) implements Stage {
 
-        /** Checks that both parts are present. */
+        /** Copies the ready player names and checks that every part is present. */
         public BetweenHands {
             requireNonNull(payout, "payout must not be null");
             requireNonNull(gate, "gate must not be null");
+            readyPlayers = Set.copyOf(readyPlayers);
         }
     }
 

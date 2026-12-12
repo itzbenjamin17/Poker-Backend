@@ -72,9 +72,9 @@ The grace window (120 seconds by default) and resulting absolute deadline after 
 
 **`Stage`**:
 One sealed value on `Game` describing where a running match is up to, with four mutually exclusive cases:
-- **`TurnToAct(street)`**: A street (`PRE_FLOP`, `FLOP`, `TURN`, or `RIVER`) is being bet and `Seating.currentPlayer` holds a seated player.
+- **`TurnToAct(street, currentPlayer)`**: A street (`PRE_FLOP`, `FLOP`, `TURN`, or `RIVER`) is being bet and `currentPlayer` names the seated player whose turn it is.
 - **`RunningOut(street)`**: Nobody can bet and nobody owes a call; the remaining board cards are dealt on the `AUTO_ADVANCE` timer.
-- **`BetweenHands(payout, gate)`**: The hand is paid out at `SHOWDOWN`, and `ReadyGateState` (`CLOSED`, `COUNTING_DOWN`, or `WAITING_FOR_PLAYERS`) decides when the next hand starts.
+- **`BetweenHands(payout, gate, readyPlayers)`**: The hand is paid out at `SHOWDOWN`, and `ReadyGateState` (`CLOSED`, `COUNTING_DOWN`, or `WAITING_FOR_PLAYERS`) plus `readyPlayers` decide when the next hand starts.
 - **`InReview(end, phase, lastHandPayout)`**: The game has permanently ended (`end`), keeping the phase it ended on and any last hand payout until cleanup; non-abandoned endings have settled the remaining pot.
 
 **`Room.phase()` (`LobbyPhase`)**:

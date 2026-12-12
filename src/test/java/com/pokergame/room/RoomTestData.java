@@ -321,10 +321,9 @@ final class RoomTestData {
     static Game game(Optional<GameEnd> gameEnd) {
         Stage stage = gameEnd
                 .<Stage>map(end -> new Stage.InReview(end, GamePhase.PRE_FLOP, Optional.empty()))
-                .orElse(new Stage.TurnToAct(GamePhase.PRE_FLOP));
-        Optional<String> turn = gameEnd.isPresent() ? Optional.empty() : Optional.of("alice");
+                .orElse(new Stage.TurnToAct(GamePhase.PRE_FLOP, "alice"));
         return new Game(1, 1, stage, List.of(player("alice"), player("bob")),
-                new Seating(List.of("alice", "bob"), Optional.empty(), Optional.empty(), Optional.empty(), turn),
+                new Seating(List.of("alice", "bob"), Optional.empty(), Optional.empty(), Optional.empty()),
                 new Deck(cards(), 4), List.of(), 0, 0, Map.of(),
                 new BettingRound(0, false, Set.of(), 0, Map.of()));
     }
@@ -341,10 +340,10 @@ final class RoomTestData {
      */
     static Room everyPartFilled(List<Card> communityCards) {
         List<Card> all = cards();
-        Player alice = new Player("alice", 190, 10, false, false, false, true,
+        Player alice = new Player("alice", 190, 10, false, false, false,
                 new ArrayList<>(List.of(all.get(0), all.get(1))), new ArrayList<>(List.of(all.get(0), all.get(1))),
                 HandRank.ONE_PAIR);
-        Player bob = new Player("bob", 195, 5, false, false, false, false,
+        Player bob = new Player("bob", 195, 5, false, false, false,
                 new ArrayList<>(List.of(all.get(2), all.get(3))), new ArrayList<>(), HandRank.NO_HAND);
         HandPayout payout = new HandPayout(new HashMap<>(Map.of("alice", 15)), new HashMap<>(Map.of("bob", 2)),
                 new HashSet<>(List.of("alice")), 1, true);
@@ -355,7 +354,7 @@ final class RoomTestData {
         Game game = new Game(1, 1, new Stage.InReview(end, GamePhase.PRE_FLOP, Optional.of(payout)),
                 new ArrayList<>(List.of(alice, bob)),
                 new Seating(new ArrayList<>(List.of("alice", "bob")), Optional.of("bob"), Optional.of("bob"),
-                        Optional.of("alice"), Optional.empty()),
+                        Optional.of("alice")),
                 new Deck(all, 4), new ArrayList<>(communityCards), 15, 0,
                 new HashMap<>(Map.of("alice", 10, "bob", 5)),
                 new BettingRound(10, false, new HashSet<>(List.of("alice")), 5, new HashMap<>(Map.of("alice", 0))));
@@ -389,7 +388,7 @@ final class RoomTestData {
     }
 
     private static Player player(String name) {
-        return new Player(name, 100, 0, false, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
+        return new Player(name, 100, 0, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 
     // The winner raises the hand to each loser's loss in turn, one street at a time, and each loser calls until

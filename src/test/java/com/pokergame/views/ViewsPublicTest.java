@@ -36,7 +36,7 @@ class ViewsPublicTest {
 
         PublicGameStateResponse view = Views.publicView(room, LATER);
 
-        String actor = game(room).seating().currentPlayer().orElseThrow();
+        String actor = game(room).currentPlayer().orElseThrow().name();
         assertThat(view.maxPlayers()).isEqualTo(10);
         assertThat(view.pot()).isEqualTo(15);
         assertThat(view.pots()).containsExactly(15);
@@ -87,7 +87,7 @@ class ViewsPublicTest {
     @Test
     void givenLiveHand_whenBuildingPublicView_thenActionsAndDeadlinesComeFromTheRoom() {
         Room room = buildStartedGame(deck(""), "bob", "carol");
-        String actor = game(room).seating().currentPlayer().orElseThrow();
+        String actor = game(room).currentPlayer().orElseThrow().name();
 
         PublicGameStateResponse view = Views.publicView(room, LATER);
 
@@ -179,7 +179,7 @@ class ViewsPublicTest {
     @Test
     void givenContestedShowdownWithAFoldedPlayer_whenBuildingPublicView_thenTheFoldedPlayersCardsStayHidden() {
         Room room = buildStartedGame(deck(""), "bob", "carol");
-        String folder = game(room).seating().currentPlayer().orElseThrow();
+        String folder = game(room).currentPlayer().orElseThrow().name();
         room = ViewsTestData.act(room, folder, PlayerAction.FOLD);
         while (!game(room).handSettled()) {
             room = ViewsTestData.callOrCheck(room);
@@ -242,7 +242,7 @@ class ViewsPublicTest {
     @Test
     void givenFoldedPlayerWhoDisconnects_whenBuildingPublicView_thenFoldedWins() {
         Room room = buildStartedGame(deck(""), "bob", "carol");
-        String folder = game(room).seating().currentPlayer().orElseThrow();
+        String folder = game(room).currentPlayer().orElseThrow().name();
         room = ViewsTestData.act(room, folder, PlayerAction.FOLD);
         room = ViewsTestData.handle(room, new RoomCommand.PlayerDisconnected(folder));
 
@@ -327,7 +327,7 @@ class ViewsPublicTest {
     @Test
     void givenPlayerWhoLeftMidHand_whenBuildingPublicView_thenTheViewStillBuildsWithoutThem() {
         Room room = buildStartedGame(deck(""), "bob", "carol");
-        String actor = game(room).seating().currentPlayer().orElseThrow();
+        String actor = game(room).currentPlayer().orElseThrow().name();
         String leaver = List.of("alice", "bob", "carol").stream().filter(name -> !name.equals(actor)).findFirst()
                 .orElseThrow();
         room = ViewsTestData.handle(room, new RoomCommand.LeaveRoom(leaver));

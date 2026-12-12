@@ -1106,7 +1106,7 @@ class EncryptedWalStoreIT {
         assertTrue(preflop.deck().next() > 0);
         assertFalse(preflop.players().getFirst().holeCards().isEmpty());
         assertFalse(preflop.betting().actedPlayers().isEmpty());
-        assertTrue(preflop.seating().currentPlayer().isPresent());
+        assertTrue(preflop.currentPlayer().isPresent());
         assertEquals(ReadyGateState.CLOSED, preflop.readyGate());
         assertEquals(3, rooms.get("room-flop").game().orElseThrow().communityCards().size());
         assertEquals(4, rooms.get("room-turn").game().orElseThrow().communityCards().size());
@@ -1118,6 +1118,7 @@ class EncryptedWalStoreIT {
         Game foldWin = rooms.get("room-fold-win").game().orElseThrow();
         assertFalse(foldWin.lastHandPayout().orElseThrow().wentToShowdown());
         assertEquals(ReadyGateState.COUNTING_DOWN, foldWin.readyGate());
+        assertTrue(foldWin.isReadyForNextHand("alice"));
         assertEquals(ReadyGateState.WAITING_FOR_PLAYERS,
                 rooms.get("room-waiting").game().orElseThrow().readyGate());
         GameEnd forfeit = rooms.get("room-forfeit").game().orElseThrow().gameEnd().orElseThrow();

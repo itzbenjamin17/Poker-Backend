@@ -181,7 +181,7 @@ public final class Views {
                 chipsWon,
                 revealCards ? formatCards(player.holeCards()) : null,
                 findEventTime(room, ScheduledEventKey.disconnectGrace(player.name())),
-                player.readyForNextHand());
+                game.isReadyForNextHand(player.name()));
     }
 
     // A player who left the room but is still on the game's roster is not shown as disconnected.

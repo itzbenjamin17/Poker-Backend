@@ -15,8 +15,7 @@ public record Seating(
         List<String> handSeatOrder,
         Optional<String> dealer,
         Optional<String> smallBlind,
-        Optional<String> bigBlind,
-        Optional<String> currentPlayer) {
+        Optional<String> bigBlind) {
 
     /** Copies the seat order. */
     public Seating {
@@ -24,7 +23,6 @@ public record Seating(
         requireNonNull(dealer, "dealer must not be null");
         requireNonNull(smallBlind, "smallBlind must not be null");
         requireNonNull(bigBlind, "bigBlind must not be null");
-        requireNonNull(currentPlayer, "currentPlayer must not be null");
     }
 
     /** Returns the players in seat order, starting after {@code anchor}, who may have left. */
@@ -41,22 +39,11 @@ public record Seating(
 
     /** Returns a copy with the button on another player and no blinds yet. */
     Seating moveButtonTo(String newDealer) {
-        return new Seating(handSeatOrder, Optional.of(newDealer), Optional.empty(), Optional.empty(), currentPlayer);
+        return new Seating(handSeatOrder, Optional.of(newDealer), Optional.empty(), Optional.empty());
     }
 
     /** Returns a copy with these blinds. */
     Seating assignBlinds(String newSmallBlind, String newBigBlind) {
-        return new Seating(handSeatOrder, dealer, Optional.of(newSmallBlind), Optional.of(newBigBlind),
-                currentPlayer);
-    }
-
-    /** Returns a copy in which it is the named player's turn. */
-    Seating giveTurnTo(String playerName) {
-        return new Seating(handSeatOrder, dealer, smallBlind, bigBlind, Optional.of(playerName));
-    }
-
-    /** Returns a copy in which nobody has the turn: the hand is over, or the cards are being dealt out. */
-    Seating clearTurn() {
-        return new Seating(handSeatOrder, dealer, smallBlind, bigBlind, Optional.empty());
+        return new Seating(handSeatOrder, dealer, Optional.of(newSmallBlind), Optional.of(newBigBlind));
     }
 }
