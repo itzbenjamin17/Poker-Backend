@@ -100,19 +100,9 @@ public record Game(
         };
     }
 
-    /** Tells whether the remaining pot has been awarded to the winner at the end of the game. */
-    public boolean finalPotSettled() {
-        return stage instanceof Stage.InReview(GameEnd end, _, _) && !end.abandoned();
-    }
-
     /** Returns the game-end summary once the game is in review. */
     public Optional<GameEnd> gameEnd() {
         return stage instanceof Stage.InReview(GameEnd end, _, _) ? Optional.of(end) : Optional.empty();
-    }
-
-    /** Tells whether the game has ended. */
-    public boolean gameOver() {
-        return stage instanceof Stage.InReview;
     }
 
     /** Returns the player with this exact name. */

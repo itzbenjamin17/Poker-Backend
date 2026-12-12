@@ -77,7 +77,8 @@ class RoomGameEndTest {
         assertThat(game.stateRevision()).isEqualTo(game(settled).stateRevision() + 1);
         assertThat(game.wentToShowdown()).isTrue();
         assertThat(player(ended, "bob").holeCards()).isEqualTo(player(settled, "bob").holeCards());
-        assertThat(game.finalPotSettled()).isTrue();
+        assertThat(game.pot()).isZero();
+        assertThat(game.carryOverPot()).isZero();
         assertThat(ended.scheduledEvents().keySet()).containsExactly(ScheduledEventKey.of(CLEANUP));
         assertThat(deadline(ended, CLEANUP)).isEqualTo(LATER.plus(TIMINGS.gameEndDisplayDelay()));
     }
@@ -128,7 +129,6 @@ class RoomGameEndTest {
                 List.of("alice", "bob")));
         assertThat(game.pot()).isEqualTo(15);
         assertThat(game.handSettled()).isFalse();
-        assertThat(game.finalPotSettled()).isFalse();
         assertThat(game.stateRevision()).isEqualTo(game(secondHand).stateRevision() + 1);
         assertThat(abandoned.scheduledEvents().keySet()).containsExactly(ScheduledEventKey.of(CLEANUP));
         assertThat(deadline(abandoned, CLEANUP)).isEqualTo(LATER.plus(TIMINGS.gameEndDisplayDelay()));
@@ -184,7 +184,6 @@ class RoomGameEndTest {
         assertThat(player(ended, "alice").chips()).isEqualTo(260);
         assertThat(game.pot()).isZero();
         assertThat(game.carryOverPot()).isZero();
-        assertThat(game.finalPotSettled()).isTrue();
     }
 
     private static Room finishedGame() {
