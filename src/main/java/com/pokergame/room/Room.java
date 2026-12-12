@@ -38,7 +38,6 @@ public record Room(
         RoomConfig config,
         List<Member> members,
         String host,
-        LobbyPhase phase,
         Optional<Game> game,
         Map<ScheduledEventKey, ScheduledEvent> scheduledEvents,
         long timerVersionCounter) {
@@ -58,7 +57,6 @@ public record Room(
         }
         requireNonNull(config, "config must not be null");
         requireNonNull(host, "host must not be null");
-        requireNonNull(phase, "phase must not be null");
         requireNonNull(game, "game must not be null");
         members = List.copyOf(members);
         scheduledEvents = Map.copyOf(scheduledEvents);
@@ -70,20 +68,6 @@ public record Room(
             if (!names.add(member.name().toLowerCase(Locale.ROOT))) {
                 throw new IllegalArgumentException("Duplicate member: " + member.name());
             }
-        }
-        boolean inLobby = phase == LobbyPhase.LOBBY;
-        if (inLobby && game.isPresent()) {
-            throw new IllegalArgumentException("A lobby cannot have a game.");
-        }
-        if (!inLobby && game.isEmpty()) {
-            throw new IllegalArgumentException("A room that has left the lobby needs a game.");
-        }
-        boolean gameOver = game.isPresent() && game.get().gameOver();
-        if (phase == LobbyPhase.FINISHED && !gameOver) {
-            throw new IllegalArgumentException("A finished room needs a game that is over.");
-        }
-        if (phase != LobbyPhase.FINISHED && gameOver) {
-            throw new IllegalArgumentException("A game that is over needs a finished room.");
         }
         if (timerVersionCounter < 0) {
             throw new IllegalArgumentException("timerVersionCounter cannot be negative.");
@@ -115,7 +99,7 @@ public record Room(
                 now.plus(timings.disconnectGracePeriod()), ++timerVersionCounter, Optional.of(command.hostName()));
         Room room = new Room(command.roomId(), config,
                 List.of(new Member(command.hostName(), command.hostMembershipId(), false)),
-                command.hostName(), LobbyPhase.LOBBY, Optional.empty(),
+                command.hostName(), Optional.empty(),
                 Map.of(lobbyInactivity.key(), lobbyInactivity, hostGrace.key(), hostGrace), timerVersionCounter);
         return new Applied(room, List.of());
     }
@@ -129,6 +113,14 @@ public record Room(
     public Outcome handle(RoomCommand command, Instant now, Deck freshDeck, RoomTimings timings) {
         requireNonNull(command, "command must not be null");
         return countRevision(route(command, now, freshDeck, timings));
+    }
+
+    /** Tells where the room is in its lifecycle: lobby, running game, or finished review. */
+    public LobbyPhase phase() {
+        if (game.isEmpty()) {
+            return LobbyPhase.LOBBY;
+        }
+        return game.get().stage() instanceof Stage.InReview ? LobbyPhase.FINISHED : LobbyPhase.IN_GAME;
     }
 
     private Outcome route(RoomCommand command, Instant now, Deck freshDeck, RoomTimings timings) {
@@ -188,7 +180,7 @@ public record Room(
     // A member who never connected, or left their last tab, is out of the lobby or out of the game.
     private Outcome handleGraceExpired(Room stopped, String playerName, Instant now, Deck freshDeck,
             RoomTimings timings) {
-        if (stopped.phase == LobbyPhase.LOBBY) {
+        if (stopped.phase() == LobbyPhase.LOBBY) {
             return LobbyRules.onGraceExpired(stopped, playerName, now, timings);
         }
         return DepartureRules.onGraceExpired(stopped, playerName, now, freshDeck, timings);
@@ -207,7 +199,7 @@ public record Room(
 
     /** Tells whether the host could start the game now: this is a lobby with enough members. */
     public boolean canStartGame() {
-        return phase == LobbyPhase.LOBBY && members.size() >= RoomConfig.MIN_PLAYERS;
+        return phase() == LobbyPhase.LOBBY && members.size() >= RoomConfig.MIN_PLAYERS;
     }
 
     /** Tells whether the cards are being dealt out on their own because nobody is left to act. */
@@ -218,7 +210,7 @@ public record Room(
     /** Tells whether this is a lobby whose inactivity deadline has been reached at {@code now}. */
     public boolean lobbyExpired(Instant now) {
         requireNonNull(now, "now must not be null");
-        return phase == LobbyPhase.LOBBY && isDue(ScheduledEventType.LOBBY_INACTIVITY, now);
+        return phase() == LobbyPhase.LOBBY && isDue(ScheduledEventType.LOBBY_INACTIVITY, now);
     }
 
     /**
@@ -227,7 +219,7 @@ public record Room(
      * @throws IllegalStateException if the room is not a lobby
      */
     public Applied closeExpiredLobby() {
-        if (phase != LobbyPhase.LOBBY) {
+        if (phase() != LobbyPhase.LOBBY) {
             throw new IllegalStateException("Only a lobby closes for lobby inactivity.");
         }
         return closeRoom(Optional.of(ClosedReason.INACTIVITY));
@@ -267,7 +259,7 @@ public record Room(
      * @return {@code GAME_ALREADY_STARTED}, or empty when the room is a lobby
      */
     public Optional<Rejected> findJoinRefusal() {
-        if (phase != LobbyPhase.LOBBY) {
+        if (phase() != LobbyPhase.LOBBY) {
             return Optional.of(new Rejected(RejectionCode.GAME_ALREADY_STARTED,
                     "Cannot join room. The game has already started."));
         }
@@ -408,7 +400,7 @@ public record Room(
             next = next.withMemberConnected(member.name(), false)
                     .startTimer(ScheduledEventKey.disconnectGrace(member.name()), at);
         }
-        if (next.phase != LobbyPhase.IN_GAME) {
+        if (next.phase() != LobbyPhase.IN_GAME) {
             return next;
         }
         return next.withGame(next.game.orElseThrow().markEveryoneUnready());
@@ -418,7 +410,7 @@ public record Room(
     Room startGame(Deck deck, Instant now, RoomTimings timings) {
         List<String> names = members.stream().map(Member::name).toList();
         Game seated = Game.seatPlayers(names, config.settings().buyIn(), deck);
-        return withPhase(LobbyPhase.IN_GAME, Optional.of(seated))
+        return withGame(seated)
                 .stopTimer(ScheduledEventType.LOBBY_INACTIVITY)
                 .restartGameInactivity(now, timings);
     }
@@ -488,7 +480,7 @@ public record Room(
 
     /** Returns a copy with another game. */
     Room withGame(Game newGame) {
-        return new Room(roomId, config, members, host, phase, Optional.of(newGame), scheduledEvents,
+        return new Room(roomId, config, members, host, Optional.of(newGame), scheduledEvents,
                 timerVersionCounter);
     }
 
@@ -509,8 +501,7 @@ public record Room(
 
     // The game ends, the room finishes and its review's cleanup deadline starts.
     private Room finishGame(Game over, Instant now, RoomTimings timings) {
-        return withPhase(LobbyPhase.FINISHED, Optional.of(over))
-                .startTimer(ScheduledEventType.CLEANUP, now.plus(timings.gameEndDisplayDelay()));
+        return withGame(over).startTimer(ScheduledEventType.CLEANUP, now.plus(timings.gameEndDisplayDelay()));
     }
 
     // A member who leaves takes their disconnect grace with them.
@@ -523,7 +514,7 @@ public record Room(
         long version = timerVersionCounter + 1;
         Map<ScheduledEventKey, ScheduledEvent> events = new HashMap<>(scheduledEvents);
         events.put(key, new ScheduledEvent(key.type(), at, version, key.playerName()));
-        return new Room(roomId, config, members, host, phase, game, events, version);
+        return new Room(roomId, config, members, host, game, events, version);
     }
 
     private Room stopTimer(ScheduledEventKey key) {
@@ -544,18 +535,14 @@ public record Room(
     }
 
     private Room withMembers(List<Member> newMembers) {
-        return new Room(roomId, config, newMembers, host, phase, game, scheduledEvents, timerVersionCounter);
+        return new Room(roomId, config, newMembers, host, game, scheduledEvents, timerVersionCounter);
     }
 
     private Room withHost(String newHost) {
-        return new Room(roomId, config, members, newHost, phase, game, scheduledEvents, timerVersionCounter);
-    }
-
-    private Room withPhase(LobbyPhase newPhase, Optional<Game> newGame) {
-        return new Room(roomId, config, members, host, newPhase, newGame, scheduledEvents, timerVersionCounter);
+        return new Room(roomId, config, members, newHost, game, scheduledEvents, timerVersionCounter);
     }
 
     private Room withScheduledEvents(Map<ScheduledEventKey, ScheduledEvent> newScheduledEvents) {
-        return new Room(roomId, config, members, host, phase, game, newScheduledEvents, timerVersionCounter);
+        return new Room(roomId, config, members, host, game, newScheduledEvents, timerVersionCounter);
     }
 }

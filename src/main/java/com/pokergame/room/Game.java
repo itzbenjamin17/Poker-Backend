@@ -15,12 +15,11 @@ import java.util.Set;
  * of poker events: each returns the new game, never decides what happens next, and takes no time.
  *
  * @param stateRevision 1 when a hand starts, plus 1 for every change to this record
- * @param gameEnd present once the game is over
  */
 public record Game(
         long handNumber,
         long stateRevision,
-        GamePhase phase,
+        Stage stage,
         List<Player> players,
         Seating seating,
         Deck deck,
@@ -28,20 +27,17 @@ public record Game(
         int pot,
         int carryOverPot,
         Map<String, Integer> handContributions,
-        BettingRound betting,
-        ReadyGateState readyGate,
-        Optional<HandPayout> lastHandPayout,
-        boolean finalPotSettled,
-        Optional<GameEnd> gameEnd) {
+        BettingRound betting) {
 
     private static final int HOLE_CARDS = 2;
     private static final int FLOP_CARDS = 3;
     private static final String ABANDONED_MESSAGE = "Game abandoned due to inactivity.";
 
     /**
-     * Copies the collections and checks that player names are unique ignoring case.
+     * Copies the collections and checks that the numbers, player names, stage and turn agree.
      *
-     * @throws IllegalArgumentException if a number is out of range or two players share a name
+     * @throws IllegalArgumentException if a number is out of range, two players share a name, or the turn
+     *                                  disagrees with the stage
      */
     public Game {
         if (handNumber < 1) {
@@ -50,13 +46,10 @@ public record Game(
         if (stateRevision < 1) {
             throw new IllegalArgumentException("stateRevision must be at least 1.");
         }
-        requireNonNull(phase, "phase must not be null");
+        requireNonNull(stage, "stage must not be null");
         requireNonNull(seating, "seating must not be null");
         requireNonNull(deck, "deck must not be null");
         requireNonNull(betting, "betting must not be null");
-        requireNonNull(readyGate, "readyGate must not be null");
-        requireNonNull(lastHandPayout, "lastHandPayout must not be null");
-        requireNonNull(gameEnd, "gameEnd must not be null");
         if (pot < 0 || carryOverPot < 0) {
             throw new IllegalArgumentException("Pot amounts cannot be negative.");
         }
@@ -69,11 +62,54 @@ public record Game(
                 throw new IllegalArgumentException("Duplicate player in game: " + player.name());
             }
         }
+        if (stage instanceof Stage.TurnToAct) {
+            String turn = seating.currentPlayer()
+                    .orElseThrow(() -> new IllegalArgumentException("TurnToAct needs a current player."));
+            if (players.stream().noneMatch(player -> player.name().equals(turn))) {
+                throw new IllegalArgumentException("Current player is not in the game: " + turn);
+            }
+        } else if (seating.currentPlayer().isPresent()) {
+            throw new IllegalArgumentException("Only TurnToAct can have a current player.");
+        }
+    }
+
+    /** Returns the street being played, {@link GamePhase#SHOWDOWN} between hands, or the phase the game ended on. */
+    public GamePhase phase() {
+        return switch (stage) {
+            case Stage.TurnToAct(GamePhase street) -> street;
+            case Stage.RunningOut(GamePhase street) -> street;
+            case Stage.BetweenHands _ -> GamePhase.SHOWDOWN;
+            case Stage.InReview(_, GamePhase endPhase, _) -> endPhase;
+        };
+    }
+
+    /** Returns the ready gate state between hands, or {@link ReadyGateState#CLOSED} in any other stage. */
+    public ReadyGateState readyGate() {
+        return stage instanceof Stage.BetweenHands(_, ReadyGateState gate) ? gate : ReadyGateState.CLOSED;
+    }
+
+    /** Returns the payout of the settled hand, or empty while a hand is still in play. */
+    public Optional<HandPayout> lastHandPayout() {
+        return switch (stage) {
+            case Stage.BetweenHands(HandPayout payout, _) -> Optional.of(payout);
+            case Stage.InReview(_, _, Optional<HandPayout> payout) -> payout;
+            case Stage.TurnToAct _, Stage.RunningOut _ -> Optional.empty();
+        };
+    }
+
+    /** Tells whether the remaining pot has been awarded to the winner at the end of the game. */
+    public boolean finalPotSettled() {
+        return stage instanceof Stage.InReview(GameEnd end, _, _) && !end.abandoned();
+    }
+
+    /** Returns the game-end summary once the game is in review. */
+    public Optional<GameEnd> gameEnd() {
+        return stage instanceof Stage.InReview(GameEnd end, _, _) ? Optional.of(end) : Optional.empty();
     }
 
     /** Tells whether the game has ended. */
     public boolean gameOver() {
-        return gameEnd.isPresent();
+        return stage instanceof Stage.InReview;
     }
 
     /** Returns the player with this exact name. */
@@ -93,12 +129,12 @@ public record Game(
 
     /** Tells whether the current hand has been paid out. */
     public boolean handSettled() {
-        return lastHandPayout.isPresent();
+        return lastHandPayout().isPresent();
     }
 
     /** Tells whether the settled hand was decided by comparing two or more hands. */
     public boolean wentToShowdown() {
-        return lastHandPayout.map(HandPayout::wentToShowdown).orElse(false);
+        return lastHandPayout().map(HandPayout::wentToShowdown).orElse(false);
     }
 
     /** Returns the pot as players see it, main pot first; chips that will go back to a bettor are left out. */
@@ -113,7 +149,7 @@ public record Game(
 
     /** Tells whether a hand is being played: not yet at the showdown, or not yet paid out. */
     boolean isHandInProgress() {
-        return phase != GamePhase.SHOWDOWN || !handSettled();
+        return phase() != GamePhase.SHOWDOWN || !handSettled();
     }
 
     /** Tells whether at most one player still has chips. */
@@ -133,7 +169,7 @@ public record Game(
 
     /** Tells whether nothing is left to play: the game is over, or a paid-out hand left one player with chips. */
     boolean isMatchConcluded() {
-        return gameOver() || (handSettled() && isGameDecided());
+        return stage instanceof Stage.InReview || (stage instanceof Stage.BetweenHands && isGameDecided());
     }
 
     /** Returns the players still holding a live hand, in seat order. */
@@ -174,7 +210,8 @@ public record Game(
     /** Returns the actions the player may take now; none unless it is their turn. */
     List<PlayerAction> getLegalActions(int bigBlind, String playerName) {
         Optional<Player> found = player(playerName);
-        if (found.isEmpty() || !found.get().canAct() || phase == GamePhase.SHOWDOWN || !isTurnOf(playerName)) {
+        if (found.isEmpty() || !found.get().canAct() || !(stage instanceof Stage.TurnToAct)
+                || !isTurnOf(playerName)) {
             return List.of();
         }
         Player player = found.get();
@@ -209,7 +246,7 @@ public record Game(
 
     /** Tells whether the hand is over: one player or none is left in it, or the river betting is complete. */
     boolean isHandOver() {
-        return getPlayersInHand().size() <= 1 || (isRoundComplete() && phase == GamePhase.RIVER);
+        return getPlayersInHand().size() <= 1 || (isRoundComplete() && phase() == GamePhase.RIVER);
     }
 
     /** Tells whether the rest of the board is to be dealt out: nobody can bet and nobody owes a call. */
@@ -223,9 +260,9 @@ public record Game(
     static Game seatPlayers(List<String> names, int buyIn, Deck deck) {
         List<Player> players = names.stream().map(name -> Player.seated(name, buyIn)).toList();
         Seating seating = new Seating(names, Optional.of(names.getFirst()), Optional.empty(), Optional.empty(),
-                Optional.empty());
-        return new Game(1, 1, GamePhase.PRE_FLOP, players, seating, deck, List.of(), 0, 0, Map.of(),
-                BettingRound.start(), ReadyGateState.CLOSED, Optional.empty(), false, Optional.empty());
+                Optional.of(names.getFirst()));
+        return new Game(1, 1, new Stage.TurnToAct(GamePhase.PRE_FLOP), players, seating, deck, List.of(), 0, 0,
+                Map.of(), BettingRound.start());
     }
 
     /**
@@ -290,12 +327,11 @@ public record Game(
      * @throws IllegalStateException if the hand is already past the river
      */
     Game dealNextStreet() {
-        return switch (phase) {
-            case PRE_FLOP -> dealToBoard(FLOP_CARDS).startBettingRound(GamePhase.FLOP);
-            case FLOP -> dealToBoard(1).startBettingRound(GamePhase.TURN);
-            case TURN -> dealToBoard(1).startBettingRound(GamePhase.RIVER);
-            case RIVER -> throw new IllegalStateException("No street follows the river.");
-            case SHOWDOWN -> throw new IllegalStateException("No street follows the showdown.");
+        return switch (stage) {
+            case Stage.TurnToAct(GamePhase street) -> dealStreetAfter(street);
+            case Stage.RunningOut(GamePhase street) -> dealStreetAfter(street);
+            case Stage.BetweenHands _, Stage.InReview _ ->
+                    throw new IllegalStateException("No street follows the showdown.");
         };
     }
 
@@ -303,36 +339,43 @@ public record Game(
     Game settleHand() {
         // Once the hand is over, the minimum raise falls back to the big blind. No new street will start to reset
         // the round, so clear the last full raise here, or getMinRaise would still show a finished round's raise.
-        Game settling = withPhase(GamePhase.SHOWDOWN).withBetting(betting.clearFullRaise());
-        List<Player> showdownPlayers = settling.getPlayersInHand();
+        BettingRound clearedBetting = betting.clearFullRaise().clearActedPlayers();
+        List<Player> showdownPlayers = getPlayersInHand();
         if (showdownPlayers.isEmpty()) {
             // Everyone still in the hand left.
-            settling = settling.withLastHandPayout(
-                    Optional.of(new HandPayout(Map.of(), Map.of(), Set.of(), settling.pot(), false)));
-        } else {
-            boolean wentToShowdown = showdownPlayers.size() > 1;
-            if (wentToShowdown) {
-                for (Player evaluated : ShowdownResolver.evaluateHands(settling.communityCards(), showdownPlayers)) {
-                    settling = settling.withPlayer(evaluated);
-                }
-            }
-            PotCalculator.PotAllocations allocations = PotCalculator.allocatePots(settling.pot(),
-                    settling.carryOverPot(), settling.handContributions(), settling.activePlayers(),
-                    settling.players());
-            ShowdownResolver.Distribution distribution = ShowdownResolver.distribute(
-                    allocations, settling.players(), settling.seating(), wentToShowdown);
-            settling = settling.withPlayers(distribution.players())
-                    .withPot(distribution.payout().remainder(), settling.carryOverPot(), settling.handContributions())
-                    .withLastHandPayout(Optional.of(distribution.payout()));
+            HandPayout payout = new HandPayout(Map.of(), Map.of(), Set.of(), pot, false);
+            return new Game(handNumber, stateRevision, new Stage.BetweenHands(payout, ReadyGateState.CLOSED),
+                    players, seating.clearTurn(), deck, communityCards, pot, carryOverPot, Map.of(),
+                    clearedBetting);
         }
-        return settling.withPot(settling.pot(), settling.carryOverPot(), Map.of())
-                .withBetting(settling.betting().clearActedPlayers())
-                .clearTurn();
+        boolean wentToShowdown = showdownPlayers.size() > 1;
+        Game evaluated = this;
+        if (wentToShowdown) {
+            for (Player winner : ShowdownResolver.evaluateHands(communityCards, showdownPlayers)) {
+                evaluated = evaluated.withPlayer(winner);
+            }
+        }
+        PotCalculator.PotAllocations allocations = PotCalculator.allocatePots(evaluated.pot,
+                evaluated.carryOverPot, evaluated.handContributions, evaluated.activePlayers(),
+                evaluated.players);
+        ShowdownResolver.Distribution distribution = ShowdownResolver.distribute(
+                allocations, evaluated.players, evaluated.seating, wentToShowdown);
+        return new Game(handNumber, stateRevision,
+                new Stage.BetweenHands(distribution.payout(), ReadyGateState.CLOSED),
+                distribution.players(), evaluated.seating.clearTurn(), evaluated.deck, evaluated.communityCards,
+                distribution.payout().remainder(), evaluated.carryOverPot, Map.of(), clearedBetting);
     }
 
-    /** Returns a copy in which nobody has the turn: the hand is over, or the cards are being dealt out. */
+    /** Moves from betting to running the board out with nobody holding the turn. */
     Game clearTurn() {
-        return withSeating(seating.clearTurn());
+        return switch (stage) {
+            case Stage.TurnToAct(GamePhase street) ->
+                    new Game(handNumber, stateRevision, new Stage.RunningOut(street), players, seating.clearTurn(),
+                            deck, communityCards, pot, carryOverPot, handContributions, betting);
+            case Stage.RunningOut _ -> this;
+            case Stage.BetweenHands _, Stage.InReview _ ->
+                    throw new IllegalStateException("No turn to clear in stage " + stage);
+        };
     }
 
     /**
@@ -344,7 +387,7 @@ public record Game(
         for (String name : names) {
             left = left.removePlayer(name);
         }
-        if (left.phase == GamePhase.SHOWDOWN) {
+        if (!(left.stage instanceof Stage.TurnToAct || left.stage instanceof Stage.RunningOut)) {
             return left;
         }
         long actionable = left.activePlayers().stream().filter(p -> p.canAct() && p.chips() > 0).count();
@@ -404,7 +447,7 @@ public record Game(
         String winnerName = findChipLeader().name();
         Game paid = payFinalPot(winnerName);
         Player winner = paid.player(winnerName).orElseThrow();
-        return paid.finishWith(new GameEnd(Optional.of(winner.name()), winner.chips(), false, false,
+        return paid.endAs(new GameEnd(Optional.of(winner.name()), winner.chips(), false, false,
                 Optional.empty(), List.of(), buildWinMessage(winner), paid.buildFinalStandings(),
                 paid.buildFinalRoster()));
     }
@@ -415,17 +458,17 @@ public record Game(
      */
     Game endByForfeit(String winnerName, List<String> forfeited, Optional<ForfeitReason> reason) {
         Game marked = markOut(forfeited);
-        Game settled = marked.handSettled() ? marked : marked.settleHand();
+        Game settled = marked.stage() instanceof Stage.BetweenHands ? marked : marked.settleHand();
         Game paid = settled.payFinalPot(winnerName);
         Player winner = paid.player(winnerName).orElseThrow();
-        return paid.finishWith(new GameEnd(Optional.of(winnerName), winner.chips(), true, false,
+        return paid.endAs(new GameEnd(Optional.of(winnerName), winner.chips(), true, false,
                 reason.map(r -> GameEndReason.valueOf(r.name())), forfeited, buildWinMessage(winner),
                 paid.buildFinalStandings(), paid.buildFinalRoster()));
     }
 
     /** Ends the game with no winner because nobody played in time; the pot is not paid out. */
     Game abandon() {
-        return finishWith(new GameEnd(Optional.empty(), 0, false, true, Optional.of(GameEndReason.INACTIVITY),
+        return endAs(new GameEnd(Optional.empty(), 0, false, true, Optional.of(GameEndReason.INACTIVITY),
                 List.of(), ABANDONED_MESSAGE, buildFinalStandings(), buildFinalRoster()));
     }
 
@@ -457,6 +500,16 @@ public record Game(
         return !canAct.isEmpty() && canAct.stream().allMatch(p -> betting.actedPlayers().contains(p.name()));
     }
 
+    private Game dealStreetAfter(GamePhase street) {
+        return switch (street) {
+            case PRE_FLOP -> dealToBoard(FLOP_CARDS).startBettingRound(GamePhase.FLOP);
+            case FLOP -> dealToBoard(1).startBettingRound(GamePhase.TURN);
+            case TURN -> dealToBoard(1).startBettingRound(GamePhase.RIVER);
+            case RIVER -> throw new IllegalStateException("No street follows the river.");
+            case SHOWDOWN -> throw new IllegalStateException("No street follows the showdown.");
+        };
+    }
+
     private Game dealToBoard(int count) {
         Deck.DealtCards dealt = deck.deal(count);
         List<Card> board = new ArrayList<>(communityCards);
@@ -469,17 +522,19 @@ public record Game(
         List<Player> cleared = players.stream()
                 .map(player -> player.out() ? player : player.clearCurrentBet())
                 .toList();
-        Game reset = withPhase(street).withPlayers(cleared).withBetting(BettingRound.start());
-        return reset.giveTurnTo(reset.findNextToAct(reset.seating().dealer()).name());
+        List<Player> active = cleared.stream().filter(player -> !player.out()).toList();
+        Seating nextSeating = seating.giveTurnTo(findNextToAct(active, seating.dealer()).name());
+        return new Game(handNumber, stateRevision, new Stage.TurnToAct(street), cleared, nextSeating, deck,
+                communityCards, pot, carryOverPot, handContributions, BettingRound.start());
     }
 
     private Game passTurn() {
-        return giveTurnTo(findNextToAct(seating.currentPlayer()).name());
+        return giveTurnTo(findNextToAct(activePlayers(), seating.currentPlayer()).name());
     }
 
     // The first player after `anchor`, going clockwise, who can still bet; if nobody can, the first one after it.
-    private Player findNextToAct(Optional<String> anchor) {
-        List<Player> clockwise = seating.clockwiseAfter(activePlayers(), anchor);
+    private Player findNextToAct(List<Player> active, Optional<String> anchor) {
+        List<Player> clockwise = seating.clockwiseAfter(active, anchor);
         return clockwise.stream().filter(Player::canAct).findFirst().orElse(clockwise.getFirst());
     }
 
@@ -488,11 +543,14 @@ public record Game(
     }
 
     private Game removePlayer(String name) {
-        Game left = withPlayers(players.stream().filter(player -> !player.name().equals(name)).toList());
+        List<Player> remaining = players.stream().filter(player -> !player.name().equals(name)).toList();
         if (!seating.currentPlayer().equals(Optional.of(name))) {
-            return left;
+            return withPlayers(remaining);
         }
-        return left.giveTurnTo(left.findNextToAct(Optional.of(name)).name());
+        List<Player> remainingActive = remaining.stream().filter(player -> !player.out()).toList();
+        Seating nextSeating = seating.giveTurnTo(findNextToAct(remainingActive, Optional.of(name)).name());
+        return new Game(handNumber, stateRevision, stage, remaining, nextSeating, deck, communityCards, pot,
+                carryOverPot, handContributions, betting);
     }
 
     // Puts more of the player's chips into the pot; refuses an amount that is negative or more than their stack.
@@ -503,9 +561,9 @@ public record Game(
 
     // A fresh deck, an empty board and no bets; the pot left from the last hand becomes the carry-over.
     private Game clearTable(Deck freshDeck) {
-        return new Game(handNumber, stateRevision, GamePhase.PRE_FLOP,
+        return new Game(handNumber, stateRevision, stage,
                 players.stream().map(Player::clearForNewHand).toList(), seating, freshDeck, List.of(), pot, pot,
-                Map.of(), BettingRound.start(), ReadyGateState.CLOSED, Optional.empty(), finalPotSettled, gameEnd);
+                Map.of(), BettingRound.start());
     }
 
     // The button moves to the next active player clockwise. The first pre-flop turn is the button's
@@ -515,7 +573,9 @@ public record Game(
         Player dealer = seating.clockwiseAfter(active, seating.dealer()).getFirst();
         int dealerIndex = active.indexOf(dealer);
         int firstTurn = active.size() == 2 ? dealerIndex : (dealerIndex + 3) % active.size();
-        return withSeating(seating.moveButtonTo(dealer.name()).giveTurnTo(active.get(firstTurn).name()));
+        Seating nextSeating = seating.moveButtonTo(dealer.name()).giveTurnTo(active.get(firstTurn).name());
+        return new Game(handNumber, stateRevision, new Stage.TurnToAct(GamePhase.PRE_FLOP), players, nextSeating,
+                deck, communityCards, pot, carryOverPot, handContributions, betting);
     }
 
     private Game dealHoleCards() {
@@ -555,9 +615,10 @@ public record Game(
         return active.size() == 2 ? dealerIndex : (dealerIndex + 1) % active.size();
     }
 
+    // The pot goes to the winner: nothing is left in it.
     private Game payFinalPot(String winnerName) {
         Player winner = player(winnerName).orElseThrow();
-        return withPlayer(winner.winChips(pot)).withFinalPotSettled();
+        return withPlayer(winner.winChips(pot)).withPot(0, 0, handContributions);
     }
 
     // The player still in the game with the most chips; a tie goes to the earliest seat.
@@ -586,11 +647,16 @@ public record Game(
         return players.stream().map(Player::name).toList();
     }
 
-    // A finished game has no ready gate or turn left.
-    private Game finishWith(GameEnd end) {
-        return withReadyGate(ReadyGateState.CLOSED)
-                .clearTurn()
-                .withGameEnd(end);
+    private Game endAs(GameEnd end) {
+        return new Game(handNumber, stateRevision, new Stage.InReview(end, phase(), lastHandPayout()),
+                players, seating.clearTurn(), deck, communityCards, pot, carryOverPot, handContributions, betting);
+    }
+
+    private Game withReadyGate(ReadyGateState newGate) {
+        if (stage instanceof Stage.BetweenHands(HandPayout payout, _)) {
+            return withStage(new Stage.BetweenHands(payout, newGate));
+        }
+        throw new IllegalStateException("Ready gate only exists between hands.");
     }
 
     private PotCalculator.PotInputs potInputs() {
@@ -599,8 +665,8 @@ public record Game(
     }
 
     private Game withPlayers(List<Player> newPlayers) {
-        return new Game(handNumber, stateRevision, phase, newPlayers, seating, deck, communityCards, pot,
-                carryOverPot, handContributions, betting, readyGate, lastHandPayout, finalPotSettled, gameEnd);
+        return new Game(handNumber, stateRevision, stage, newPlayers, seating, deck, communityCards, pot,
+                carryOverPot, handContributions, betting);
     }
 
     // Replaces the player with the same name.
@@ -612,64 +678,42 @@ public record Game(
 
     // The new hand's stateRevision starts at 1.
     private Game withHandNumber(long newHandNumber) {
-        return new Game(newHandNumber, 1, phase, players, seating, deck, communityCards, pot, carryOverPot,
-                handContributions, betting, readyGate, lastHandPayout, finalPotSettled, gameEnd);
+        return new Game(newHandNumber, 1, stage, players, seating, deck, communityCards, pot, carryOverPot,
+                handContributions, betting);
     }
 
     private Game withStateRevision(long newStateRevision) {
-        return new Game(handNumber, newStateRevision, phase, players, seating, deck, communityCards, pot,
-                carryOverPot, handContributions, betting, readyGate, lastHandPayout, finalPotSettled, gameEnd);
+        return new Game(handNumber, newStateRevision, stage, players, seating, deck, communityCards, pot,
+                carryOverPot, handContributions, betting);
     }
 
-    private Game withPhase(GamePhase newPhase) {
-        return new Game(handNumber, stateRevision, newPhase, players, seating, deck, communityCards, pot,
-                carryOverPot, handContributions, betting, readyGate, lastHandPayout, finalPotSettled, gameEnd);
+    private Game withStage(Stage newStage) {
+        return new Game(handNumber, stateRevision, newStage, players, seating, deck, communityCards, pot,
+                carryOverPot, handContributions, betting);
     }
 
     private Game withSeating(Seating newSeating) {
-        return new Game(handNumber, stateRevision, phase, players, newSeating, deck, communityCards, pot,
-                carryOverPot, handContributions, betting, readyGate, lastHandPayout, finalPotSettled, gameEnd);
+        return new Game(handNumber, stateRevision, stage, players, newSeating, deck, communityCards, pot,
+                carryOverPot, handContributions, betting);
     }
 
     private Game withDeck(Deck newDeck) {
-        return new Game(handNumber, stateRevision, phase, players, seating, newDeck, communityCards, pot,
-                carryOverPot, handContributions, betting, readyGate, lastHandPayout, finalPotSettled, gameEnd);
+        return new Game(handNumber, stateRevision, stage, players, seating, newDeck, communityCards, pot,
+                carryOverPot, handContributions, betting);
     }
 
     private Game withCommunityCards(List<Card> newCommunityCards) {
-        return new Game(handNumber, stateRevision, phase, players, seating, deck, newCommunityCards, pot,
-                carryOverPot, handContributions, betting, readyGate, lastHandPayout, finalPotSettled, gameEnd);
+        return new Game(handNumber, stateRevision, stage, players, seating, deck, newCommunityCards, pot,
+                carryOverPot, handContributions, betting);
     }
 
     private Game withPot(int newPot, int newCarryOverPot, Map<String, Integer> newHandContributions) {
-        return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, newPot,
-                newCarryOverPot, newHandContributions, betting, readyGate, lastHandPayout, finalPotSettled, gameEnd);
+        return new Game(handNumber, stateRevision, stage, players, seating, deck, communityCards, newPot,
+                newCarryOverPot, newHandContributions, betting);
     }
 
     private Game withBetting(BettingRound newBetting) {
-        return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, pot,
-                carryOverPot, handContributions, newBetting, readyGate, lastHandPayout, finalPotSettled, gameEnd);
-    }
-
-    private Game withReadyGate(ReadyGateState newReadyGate) {
-        return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, pot,
-                carryOverPot, handContributions, betting, newReadyGate, lastHandPayout, finalPotSettled, gameEnd);
-    }
-
-    private Game withLastHandPayout(Optional<HandPayout> newLastHandPayout) {
-        return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, pot,
-                carryOverPot, handContributions, betting, readyGate, newLastHandPayout, finalPotSettled, gameEnd);
-    }
-
-    private Game withGameEnd(GameEnd newGameEnd) {
-        return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, pot,
-                carryOverPot, handContributions, betting, readyGate, lastHandPayout, finalPotSettled,
-                Optional.of(newGameEnd));
-    }
-
-    // The pot went to the winner: nothing is left in it.
-    private Game withFinalPotSettled() {
-        return new Game(handNumber, stateRevision, phase, players, seating, deck, communityCards, 0, 0,
-                handContributions, betting, readyGate, lastHandPayout, true, gameEnd);
+        return new Game(handNumber, stateRevision, stage, players, seating, deck, communityCards, pot,
+                carryOverPot, handContributions, newBetting);
     }
 }

@@ -68,28 +68,23 @@ A counter (`1, 2, 3...`) that resets to `1` at the start of each new hand (`hand
 **disconnectGracePeriodMs (disconnect deadline)**:
 The grace window (120 seconds by default) and resulting absolute deadline after a player's last WebSocket session disconnects during which their seat, chips, and cards are held before automatic fold and removal. A player with several browser tabs open stays connected while any one of them is open; only closing the last one starts the grace window.
 
-### End-State Flags
+### Stages And End-State Rules
 
-**`isGameOver()` (`gameOver`)**:
-True once the match has permanently ended (via `settleGameEnd`, `resetForNewHand`, or `markGameOver`), stopping gameplay and turn timers while keeping post-game review available until cleanup.
+**`Stage`**:
+One sealed value on `Game` describing where a running match is up to, with four mutually exclusive cases:
+- **`TurnToAct(street)`**: A street (`PRE_FLOP`, `FLOP`, `TURN`, or `RIVER`) is being bet and `Seating.currentPlayer` holds a seated player.
+- **`RunningOut(street)`**: Nobody can bet and nobody owes a call; the remaining board cards are dealt on the `AUTO_ADVANCE` timer.
+- **`BetweenHands(payout, gate)`**: The hand is paid out at `SHOWDOWN`, and `ReadyGateState` (`CLOSED`, `COUNTING_DOWN`, or `WAITING_FOR_PLAYERS`) decides when the next hand starts.
+- **`InReview(end, phase, lastHandPayout)`**: The game has permanently ended (`end`), keeping the phase it ended on and any last hand payout until cleanup; non-abandoned endings have settled the remaining pot.
+
+**`Room.phase()` (`LobbyPhase`)**:
+Derived from `Room.game` and `Game.stage`: `LOBBY` when no game exists, `FINISHED` when in `InReview`, and `IN_GAME` otherwise.
 
 **`isGameDecided()`**:
-True when one or zero non-out players still hold chips (`chips > 0`), meaning no further hand can begin even before `settleGameEnd` marks `gameOver`.
+True when one or zero non-out players still hold chips (`chips > 0`), meaning no further hand can begin once the current hand finishes.
 
 **`isMatchConcluded()`**:
-True when either `gameOver` is true or a settled hand has decided the winner (`isHandSettled() && isGameDecided()`), so player departures no longer affect live play.
-
-**`isFinalPotSettled()` (`finalPotSettled`)**:
-True once `settleGameEnd` has awarded any remaining carry-over or unsettled pot to the match winner, preventing duplicate final-pot payouts on retries or crash recovery.
-
-**`isHandSettled()`**:
-True when `lastHandPayout != null`, meaning the current or most recent hand has completed pot distribution (by fold, void hand, or showdown) and is awaiting the next hand or game end.
-
-**`isHandInProgress()`**:
-True when `currentPhase != GamePhase.SHOWDOWN || !isHandSettled()`, distinguishing an in-progress or pre-showdown hand from a completed showdown so mid-hand zero-chip contenders remain eligible and new-hand requests are rejected while a hand is still running.
-
-**`Room.isFinished()` (`isFinished`)**:
-Room-level flag mirroring `gameOver` once the match finishes so `RoomService` keeps an empty room alive for post-game review instead of destroying it immediately.
+True when the game is in `InReview`, or is in `BetweenHands` with `isGameDecided()` true, so player departures no longer affect live play.
 
 ## Poker Rules & Betting
 

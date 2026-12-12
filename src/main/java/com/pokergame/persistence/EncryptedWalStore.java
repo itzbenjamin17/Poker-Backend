@@ -2,9 +2,12 @@ package com.pokergame.persistence;
 
 import static java.util.Objects.requireNonNull;
 
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.pokergame.room.Room;
 import com.pokergame.room.ScheduledEventKey;
 import com.pokergame.room.ScheduledEventType;
+import com.pokergame.room.Stage;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -386,6 +389,7 @@ final class EncryptedWalStore implements RoomStore {
                 .addKeyDeserializer(ScheduledEventKey.class, new EventKeyDeserializer());
         return JsonMapper.builder()
                 .addModule(eventKeys)
+                .addMixIn(Stage.class, StageMixin.class)
                 .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
                 .disable(DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
@@ -765,5 +769,15 @@ final class EncryptedWalStore implements RoomStore {
             return new ScheduledEventKey(type,
                     separator < 0 ? Optional.empty() : Optional.of(text.substring(separator + 1)));
         }
+    }
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
+    @JsonSubTypes({
+            @JsonSubTypes.Type(value = Stage.TurnToAct.class, name = "TurnToAct"),
+            @JsonSubTypes.Type(value = Stage.RunningOut.class, name = "RunningOut"),
+            @JsonSubTypes.Type(value = Stage.BetweenHands.class, name = "BetweenHands"),
+            @JsonSubTypes.Type(value = Stage.InReview.class, name = "InReview")
+    })
+    private interface StageMixin {
     }
 }

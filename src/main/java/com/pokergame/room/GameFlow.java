@@ -44,7 +44,7 @@ final class GameFlow {
     /** Deals the next street of an all-in runout, or settles the hand after the river. */
     static Room dealRunoutStreet(Room room, Instant now, RoomTimings timings) {
         Game game = room.game().orElseThrow();
-        if (game.phase() == GamePhase.RIVER) {
+        if (game.stage() instanceof Stage.RunningOut(GamePhase street) && street == GamePhase.RIVER) {
             return settleHand(room, game, now, timings);
         }
         // The runout deals every street with nobody to act, so no street hands out a turn.
@@ -64,7 +64,8 @@ final class GameFlow {
     /** Deals the next hand if the countdown is running and everyone who can play is ready. */
     static Room completeCountdownIfEveryoneReady(Room room, Instant now, Deck freshDeck, RoomTimings timings) {
         Game game = room.game().orElseThrow();
-        if (game.readyGate() == ReadyGateState.COUNTING_DOWN && room.areAllEligiblePlayersReady()) {
+        if (game.stage() instanceof Stage.BetweenHands(_, ReadyGateState gate)
+                && gate == ReadyGateState.COUNTING_DOWN && room.areAllEligiblePlayersReady()) {
             return completeCountdown(room, now, freshDeck, timings);
         }
         return room;
@@ -82,7 +83,8 @@ final class GameFlow {
     /** Decides what a player's return changes: a ready gate waiting for players opens once two can play. */
     static Room resumeAfterReconnect(Room room, Instant now, RoomTimings timings) {
         Game game = room.game().orElseThrow();
-        if (game.readyGate() == ReadyGateState.WAITING_FOR_PLAYERS && room.countReadyEligiblePlayers() >= 2) {
+        if (game.stage() instanceof Stage.BetweenHands(_, ReadyGateState gate)
+                && gate == ReadyGateState.WAITING_FOR_PLAYERS && room.countReadyEligiblePlayers() >= 2) {
             return openReadyGate(room, now, timings);
         }
         return room;
@@ -128,7 +130,7 @@ final class GameFlow {
         Applied detached = removeMembersOrCloseRoom(room.withGame(game.removePlayers(leaving)), names);
         Room next = detached.next();
         Game afterLeaving = next.game().orElseThrow();
-        if (afterLeaving.phase() != GamePhase.SHOWDOWN) {
+        if (afterLeaving.stage() instanceof Stage.TurnToAct || afterLeaving.stage() instanceof Stage.RunningOut) {
             next = moveHandOn(next, afterLeaving, now, timings);
         }
         return new Applied(completeCountdownIfEveryoneReady(next, now, freshDeck, timings), detached.events());

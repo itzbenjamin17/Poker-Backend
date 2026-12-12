@@ -319,12 +319,14 @@ final class RoomTestData {
 
     /** A game of alice and bob with nothing special filled in; pass a game end to make it over. */
     static Game game(Optional<GameEnd> gameEnd) {
-        return new Game(1, 1, GamePhase.PRE_FLOP, List.of(player("alice"), player("bob")),
-                new Seating(List.of("alice", "bob"), Optional.empty(), Optional.empty(), Optional.empty(),
-                        Optional.empty()),
+        Stage stage = gameEnd
+                .<Stage>map(end -> new Stage.InReview(end, GamePhase.PRE_FLOP, Optional.empty()))
+                .orElse(new Stage.TurnToAct(GamePhase.PRE_FLOP));
+        Optional<String> turn = gameEnd.isPresent() ? Optional.empty() : Optional.of("alice");
+        return new Game(1, 1, stage, List.of(player("alice"), player("bob")),
+                new Seating(List.of("alice", "bob"), Optional.empty(), Optional.empty(), Optional.empty(), turn),
                 new Deck(cards(), 4), List.of(), 0, 0, Map.of(),
-                new BettingRound(0, false, Set.of(), 0, Map.of()), ReadyGateState.CLOSED,
-                Optional.empty(), false, gameEnd);
+                new BettingRound(0, false, Set.of(), 0, Map.of()));
     }
 
     /** A game end that names alice as the winner. */
@@ -344,20 +346,19 @@ final class RoomTestData {
                 HandRank.ONE_PAIR);
         Player bob = new Player("bob", 195, 5, false, false, false, false,
                 new ArrayList<>(List.of(all.get(2), all.get(3))), new ArrayList<>(), HandRank.NO_HAND);
-        Game game = new Game(1, 1, GamePhase.PRE_FLOP, new ArrayList<>(List.of(alice, bob)),
+        HandPayout payout = new HandPayout(new HashMap<>(Map.of("alice", 15)), new HashMap<>(Map.of("bob", 2)),
+                new HashSet<>(List.of("alice")), 1, true);
+        GameEnd end = new GameEnd(Optional.of("alice"), 395, true, false, Optional.of(GameEndReason.DISCONNECTED),
+                new ArrayList<>(List.of("bob")), "alice wins",
+                new ArrayList<>(List.of(new GameEnd.FinalStanding("alice", 395))),
+                new ArrayList<>(List.of("alice")));
+        Game game = new Game(1, 1, new Stage.InReview(end, GamePhase.PRE_FLOP, Optional.of(payout)),
+                new ArrayList<>(List.of(alice, bob)),
                 new Seating(new ArrayList<>(List.of("alice", "bob")), Optional.of("bob"), Optional.of("bob"),
-                        Optional.of("alice"), Optional.of("bob")),
+                        Optional.of("alice"), Optional.empty()),
                 new Deck(all, 4), new ArrayList<>(communityCards), 15, 0,
                 new HashMap<>(Map.of("alice", 10, "bob", 5)),
-                new BettingRound(10, false, new HashSet<>(List.of("alice")), 5, new HashMap<>(Map.of("alice", 0))),
-                ReadyGateState.CLOSED,
-                Optional.of(new HandPayout(new HashMap<>(Map.of("alice", 15)), new HashMap<>(Map.of("bob", 2)),
-                        new HashSet<>(List.of("alice")), 1, true)),
-                false,
-                Optional.of(new GameEnd(Optional.of("alice"), 395, true, false, Optional.of(GameEndReason.DISCONNECTED),
-                        new ArrayList<>(List.of("bob")), "alice wins",
-                        new ArrayList<>(List.of(new GameEnd.FinalStanding("alice", 395))),
-                        new ArrayList<>(List.of("alice")))));
+                new BettingRound(10, false, new HashSet<>(List.of("alice")), 5, new HashMap<>(Map.of("alice", 0))));
         Member aliceMember = new Member("alice", ALICE_MEMBERSHIP_ID, true);
         Member bobMember = new Member("bob", BOB_MEMBERSHIP_ID, false);
         ScheduledEvent turn = new ScheduledEvent(ScheduledEventType.TURN_TIMEOUT, NOW.plusSeconds(60), 3,
@@ -365,7 +366,7 @@ final class RoomTestData {
         ScheduledEvent grace = new ScheduledEvent(ScheduledEventType.DISCONNECT_GRACE, NOW.plusSeconds(120), 4,
                 Optional.of("bob"));
         return new Room("room-1", new RoomConfig(createCommand().settings(), NOW),
-                new ArrayList<>(List.of(aliceMember, bobMember)), "alice", LobbyPhase.FINISHED, Optional.of(game),
+                new ArrayList<>(List.of(aliceMember, bobMember)), "alice", Optional.of(game),
                 new HashMap<>(Map.of(turn.key(), turn, grace.key(), grace)), 4);
     }
 

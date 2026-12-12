@@ -25,8 +25,8 @@ final class DepartureRules {
             return new Rejected(RejectionCode.GAME_EXPIRED, Room.GAME_EXPIRED_REASON);
         }
         Game game = room.game().get();
-        if (game.gameOver()) {
-            return game.gameEnd().orElseThrow().abandoned()
+        if (game.stage() instanceof Stage.InReview(GameEnd end, _, _)) {
+            return end.abandoned()
                     ? new Rejected(RejectionCode.GAME_ABANDONED, "Game was abandoned due to inactivity.")
                     : new Applied(room, List.of());
         }

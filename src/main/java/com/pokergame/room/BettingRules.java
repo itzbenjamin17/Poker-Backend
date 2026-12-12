@@ -55,15 +55,20 @@ final class BettingRules {
             return Optional.of(new Rejected(RejectionCode.GAME_EXPIRED, Room.GAME_EXPIRED_ACTION_REASON));
         }
         Game game = room.game().get();
-        if (game.gameOver()) {
-            return Optional.of(new Rejected(RejectionCode.GAME_FINISHED, "This game has already ended."));
-        }
-        if (game.phase() == GamePhase.SHOWDOWN) {
-            return Optional.of(new Rejected(RejectionCode.HAND_COMPLETE, "This hand is over. Wait for the next one."));
-        }
-        if (room.autoAdvancing()) {
-            return Optional.of(new Rejected(RejectionCode.HAND_ADVANCING,
-                    "The next cards are being dealt. Wait for your turn."));
+        switch (game.stage()) {
+            case Stage.InReview _ -> {
+                return Optional.of(new Rejected(RejectionCode.GAME_FINISHED, "This game has already ended."));
+            }
+            case Stage.BetweenHands _ -> {
+                return Optional.of(new Rejected(RejectionCode.HAND_COMPLETE,
+                        "This hand is over. Wait for the next one."));
+            }
+            case Stage.RunningOut _ -> {
+                return Optional.of(new Rejected(RejectionCode.HAND_ADVANCING,
+                        "The next cards are being dealt. Wait for your turn."));
+            }
+            case Stage.TurnToAct _ -> {
+            }
         }
         if (room.isDue(ScheduledEventType.TURN_TIMEOUT, now)) {
             return Optional.of(new Rejected(RejectionCode.TURN_EXPIRED, "Your time ran out for this turn."));

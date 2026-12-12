@@ -13,6 +13,7 @@ import com.pokergame.room.Game;
 import com.pokergame.room.GameEnd;
 import com.pokergame.room.ReadyGateState;
 import com.pokergame.room.Room;
+import com.pokergame.room.Stage;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -73,6 +74,7 @@ class EncryptedWalStoreIT {
         saved.put("room-flop", PersistenceTestData.buildAtStreet("room-flop", 1));
         saved.put("room-turn", PersistenceTestData.buildAtStreet("room-turn", 2));
         saved.put("room-river", PersistenceTestData.buildAtStreet("room-river", 3));
+        saved.put("room-runout", PersistenceTestData.buildRunningOut("room-runout"));
         saved.put("room-showdown", PersistenceTestData.buildPaidOutHand("room-showdown"));
         saved.put("room-fold-win", PersistenceTestData.buildFoldWin("room-fold-win"));
         saved.put("room-waiting", PersistenceTestData.buildWaitingForPlayers("room-waiting"));
@@ -1109,6 +1111,7 @@ class EncryptedWalStoreIT {
         assertEquals(3, rooms.get("room-flop").game().orElseThrow().communityCards().size());
         assertEquals(4, rooms.get("room-turn").game().orElseThrow().communityCards().size());
         assertEquals(5, rooms.get("room-river").game().orElseThrow().communityCards().size());
+        assertTrue(rooms.get("room-runout").game().orElseThrow().stage() instanceof Stage.RunningOut);
         Game showdown = rooms.get("room-showdown").game().orElseThrow();
         assertTrue(showdown.lastHandPayout().orElseThrow().wentToShowdown());
         assertFalse(showdown.lastHandPayout().orElseThrow().potWinnings().isEmpty());

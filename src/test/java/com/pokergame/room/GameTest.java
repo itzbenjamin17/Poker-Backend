@@ -25,8 +25,7 @@ class GameTest {
     }
 
     private static Game withPlayers(Game g, List<Player> players) {
-        return new Game(g.handNumber(), g.stateRevision(), g.phase(), players, g.seating(), g.deck(),
-                g.communityCards(), g.pot(), g.carryOverPot(), g.handContributions(), g.betting(), g.readyGate(),
-                g.lastHandPayout(), g.finalPotSettled(), g.gameEnd());
+        return new Game(g.handNumber(), g.stateRevision(), g.stage(), players, g.seating(), g.deck(),
+                g.communityCards(), g.pot(), g.carryOverPot(), g.handContributions(), g.betting());
     }
 }

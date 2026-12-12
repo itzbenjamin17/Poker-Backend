@@ -301,33 +301,12 @@ class RoomLobbyTest {
     }
 
     @Test
-    void givenInGamePhaseWithoutGame_whenBuildingRoom_thenThrows() {
-        Room lobby = RoomTestData.lobby();
-
-        assertThatThrownBy(() -> roomWith(lobby, LobbyPhase.IN_GAME, Optional.empty(), lobby.scheduledEvents(),
-                lobby.timerVersionCounter()))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("needs a game");
-    }
-
-    @Test
-    void givenGameOverOutsideFinishedPhase_whenBuildingRoom_thenThrows() {
-        Room lobby = RoomTestData.lobby();
-        Optional<Game> gameOver = Optional.of(RoomTestData.game(Optional.of(RoomTestData.gameEnd())));
-
-        assertThatThrownBy(() -> roomWith(lobby, LobbyPhase.IN_GAME, gameOver, lobby.scheduledEvents(),
-                lobby.timerVersionCounter()))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("needs a finished room");
-    }
-
-    @Test
     void givenEventWithVersionAboveTheCounter_whenBuildingRoom_thenThrows() {
         Room lobby = RoomTestData.lobby();
         ScheduledEvent ahead = new ScheduledEvent(ScheduledEventType.CLEANUP, RoomTestData.NOW,
                 lobby.timerVersionCounter() + 1, Optional.empty());
 
-        assertThatThrownBy(() -> roomWith(lobby, LobbyPhase.LOBBY, Optional.empty(),
+        assertThatThrownBy(() -> roomWith(lobby, Optional.empty(),
                 Map.of(ahead.key(), ahead), lobby.timerVersionCounter()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("timer version");
@@ -340,15 +319,15 @@ class RoomLobbyTest {
                 Optional.empty());
         ScheduledEventKey wrongKey = ScheduledEventKey.of(ScheduledEventType.GAME_END);
 
-        assertThatThrownBy(() -> roomWith(lobby, LobbyPhase.LOBBY, Optional.empty(),
+        assertThatThrownBy(() -> roomWith(lobby, Optional.empty(),
                 Map.of(wrongKey, cleanup), lobby.timerVersionCounter()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("wrong key");
     }
 
-    private static Room roomWith(Room base, LobbyPhase phase, Optional<Game> game,
+    private static Room roomWith(Room base, Optional<Game> game,
             Map<ScheduledEventKey, ScheduledEvent> events, long timerVersionCounter) {
-        return new Room(base.roomId(), base.config(), base.members(), base.host(), phase, game, events,
+        return new Room(base.roomId(), base.config(), base.members(), base.host(), game, events,
                 timerVersionCounter);
     }
 }

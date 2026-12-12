@@ -125,14 +125,20 @@ final class PersistenceTestData {
         return fire(buildPaidOutHand(roomId), ScheduledEventType.GAME_INACTIVITY);
     }
 
-    /** A hand in which everyone went all-in and the cards were dealt out, so its payout is recorded. */
-    static Room buildPaidOutHand(String roomId) {
+    /** A hand in which everyone went all-in before the flop, so the board is being dealt out. */
+    static Room buildRunningOut(String roomId) {
         Room room = buildHandInProgress(roomId);
         while (!requireGame(room).handSettled() && !room.autoAdvancing()) {
             String actor = requireGame(room).currentPlayer().orElseThrow().name();
             List<PlayerAction> legal = room.legalActions(actor);
             room = act(room, actor, legal.contains(PlayerAction.ALL_IN) ? PlayerAction.ALL_IN : PlayerAction.CALL);
         }
+        return room;
+    }
+
+    /** A hand in which everyone went all-in and the cards were dealt out, so its payout is recorded. */
+    static Room buildPaidOutHand(String roomId) {
+        Room room = buildRunningOut(roomId);
         while (room.autoAdvancing()) {
             room = fire(room, ScheduledEventType.AUTO_ADVANCE);
         }
