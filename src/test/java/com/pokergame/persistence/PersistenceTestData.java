@@ -191,12 +191,9 @@ final class PersistenceTestData {
                 stacked.add(buildCard(token));
             }
         }
-        for (Suit suit : Suit.values()) {
-            for (Rank rank : Rank.values()) {
-                Card card = new Card(rank, suit);
-                if (!stacked.contains(card)) {
-                    stacked.add(card);
-                }
+        for (Card card : Deck.listAllCards()) {
+            if (!stacked.contains(card)) {
+                stacked.add(card);
             }
         }
         return new Deck(stacked, 0);

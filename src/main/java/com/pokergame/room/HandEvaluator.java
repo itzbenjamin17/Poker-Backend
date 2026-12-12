@@ -37,7 +37,7 @@ final class HandEvaluator {
             List<Card> sortedCombination = sortByValue(combination);
             HandRank rank = evaluateHand(sortedCombination);
             if (bestHand == null || rank.beats(bestRank)
-                    || (rank == bestRank && compareSameRank(sortedCombination, bestHand, rank) > 0)) {
+                    || (rank == bestRank && compareRankedHands(sortedCombination, bestHand, rank) > 0)) {
                 bestHand = sortedCombination;
                 bestRank = rank;
             }
@@ -65,6 +65,11 @@ final class HandEvaluator {
                         + ", got " + firstRank + " and " + secondRank);
             }
         }
+        return compareRankedHands(first, second, rank);
+    }
+
+    // Both hands are known to have five cards of this rank, so they are compared without checking again.
+    private int compareRankedHands(List<Card> first, List<Card> second, HandRank rank) {
         return switch (rank) {
             case ROYAL_FLUSH, NO_HAND -> 0;
             case STRAIGHT, STRAIGHT_FLUSH -> Integer.compare(getStraightTopValue(first), getStraightTopValue(second));

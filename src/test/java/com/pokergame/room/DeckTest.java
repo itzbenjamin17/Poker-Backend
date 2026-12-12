@@ -16,19 +16,29 @@ class DeckTest {
     void givenDeck_whenDealing_thenCardListSharedAndOldDeckUnchanged() {
         Deck deck = new Deck(RoomTestData.cards(), 0);
 
-        Deck.Dealt dealt = deck.deal();
+        Deck.DealtCards dealt = deck.deal(1);
 
-        assertThat(dealt.card()).isEqualTo(deck.cards().get(0));
+        assertThat(dealt.cards()).containsExactly(deck.cards().get(0));
         assertThat(dealt.rest().next()).isEqualTo(1);
         assertThat(dealt.rest().cards()).isSameAs(deck.cards());
         assertThat(deck.next()).isZero();
     }
 
     @Test
+    void givenNoDeck_whenListingAllCards_thenFiftyTwoDifferentCardsInANewModifiableList() {
+        List<Card> cards = Deck.listAllCards();
+
+        assertThat(cards).hasSize(52).doesNotHaveDuplicates();
+        assertThat(cards.getFirst()).isEqualTo(new Card(Rank.TWO, Suit.values()[0]));
+        cards.removeFirst();
+        assertThat(Deck.listAllCards()).hasSize(52);
+    }
+
+    @Test
     void givenDeckWithNoCardsLeft_whenDealing_thenThrows() {
         Deck empty = new Deck(List.of(new Card(Rank.ACE, Suit.SPADES)), 1);
 
-        assertThatThrownBy(empty::deal).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> empty.deal(1)).isInstanceOf(IllegalStateException.class);
     }
 
     @ParameterizedTest

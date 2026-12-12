@@ -93,6 +93,23 @@ class RoomTimeTest {
     }
 
     @Test
+    void givenFinishedRoom_whenAskedAroundItsCleanupDeadline_thenItsReviewIsOverFromTheExactMillisecond() {
+        Room ended = fire(RoomTestData.startedWith(deck(""), "bob"), TURN_TIMEOUT);
+        Instant deadline = deadline(ended, CLEANUP);
+
+        assertThat(ended.isReviewOver(deadline.minusMillis(1))).isFalse();
+        assertThat(ended.isReviewOver(deadline)).isTrue();
+        assertThat(ended.isReviewOver(deadline.plusSeconds(1))).isTrue();
+    }
+
+    @Test
+    void givenRoomWithoutACleanupDeadline_whenAskedMuchLater_thenItsReviewIsNotOver() {
+        Room room = RoomTestData.startedWith(deck(""), "bob");
+
+        assertThat(room.isReviewOver(NOW.plus(Duration.ofDays(1)))).isFalse();
+    }
+
+    @Test
     void givenStartedGame_whenAskedAfterTheLobbyDeadline_thenTheLobbyHasNotExpired() {
         Room room = RoomTestData.startedWith(deck(""), "bob");
 

@@ -3,6 +3,7 @@ package com.pokergame.room;
 import static java.util.Objects.requireNonNull;
 
 import java.util.List;
+import java.util.Optional;
 
 /** The result of {@link Room#handle} or {@link Room#create}. */
 public sealed interface Outcome {
@@ -16,9 +17,12 @@ public sealed interface Outcome {
             events = List.copyOf(events);
         }
 
-        /** Tells whether the events close the room. */
-        public boolean closesRoom() {
-            return events.stream().anyMatch(event -> event instanceof DomainEvent.RoomClosed);
+        /** Returns the event that closes the room, if the events have one. */
+        public Optional<DomainEvent.RoomClosed> findRoomClosed() {
+            return events.stream()
+                    .filter(DomainEvent.RoomClosed.class::isInstance)
+                    .map(DomainEvent.RoomClosed.class::cast)
+                    .findFirst();
         }
     }
 

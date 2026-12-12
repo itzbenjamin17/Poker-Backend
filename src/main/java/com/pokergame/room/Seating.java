@@ -39,19 +39,24 @@ public record Seating(
         return clockwise;
     }
 
-    /** Returns a copy with another dealer and no blinds yet. */
-    Seating withDealer(String newDealer) {
+    /** Returns a copy with the button on another player and no blinds yet. */
+    Seating moveButtonTo(String newDealer) {
         return new Seating(handSeatOrder, Optional.of(newDealer), Optional.empty(), Optional.empty(), currentPlayer);
     }
 
     /** Returns a copy with these blinds. */
-    Seating withBlinds(String newSmallBlind, String newBigBlind) {
+    Seating assignBlinds(String newSmallBlind, String newBigBlind) {
         return new Seating(handSeatOrder, dealer, Optional.of(newSmallBlind), Optional.of(newBigBlind),
                 currentPlayer);
     }
 
-    /** Returns a copy whose turn belongs to another player, or to nobody. */
-    Seating withCurrentPlayer(Optional<String> newCurrentPlayer) {
-        return new Seating(handSeatOrder, dealer, smallBlind, bigBlind, newCurrentPlayer);
+    /** Returns a copy in which it is the named player's turn. */
+    Seating giveTurnTo(String playerName) {
+        return new Seating(handSeatOrder, dealer, smallBlind, bigBlind, Optional.of(playerName));
+    }
+
+    /** Returns a copy in which nobody has the turn: the hand is over, or the cards are being dealt out. */
+    Seating clearTurn() {
+        return new Seating(handSeatOrder, dealer, smallBlind, bigBlind, Optional.empty());
     }
 }

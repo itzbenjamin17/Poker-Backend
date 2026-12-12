@@ -35,24 +35,34 @@ public record BettingRound(
         return new BettingRound(0, false, Set.of(), 0, Map.of());
     }
 
-    /** Returns a copy with another highest bet. */
-    BettingRound withHighestBet(int newHighestBet) {
-        return new BettingRound(newHighestBet, allPlayersHadInitialTurn, actedPlayers, lastFullRaise, previousBets);
+    /** Returns a copy whose highest bet is {@code bet} if that is more than it was. */
+    BettingRound raiseHighestBet(int bet) {
+        return new BettingRound(Math.max(currentHighestBet, bet), allPlayersHadInitialTurn, actedPlayers,
+                lastFullRaise, previousBets);
+    }
+
+    /** Returns a copy whose highest bet is lowered to {@code bet}, once the player who made the higher bet left. */
+    BettingRound capHighestBet(int bet) {
+        return new BettingRound(bet, allPlayersHadInitialTurn, actedPlayers, lastFullRaise, previousBets);
     }
 
     /** Returns a copy that records every player who can act as having had a first turn. */
-    BettingRound withInitialTurnsDone() {
+    BettingRound markInitialTurnsDone() {
         return new BettingRound(currentHighestBet, true, actedPlayers, lastFullRaise, previousBets);
     }
 
-    /** Returns a copy with another last full raise. */
-    BettingRound withLastFullRaise(int newLastFullRaise) {
-        return new BettingRound(currentHighestBet, allPlayersHadInitialTurn, actedPlayers, newLastFullRaise,
-                previousBets);
+    /** Returns a copy that records a full raise of {@code size}, which sets the next minimum raise. */
+    BettingRound recordFullRaise(int size) {
+        return new BettingRound(currentHighestBet, allPlayersHadInitialTurn, actedPlayers, size, previousBets);
+    }
+
+    /** Returns a copy with no full raise recorded, so the minimum raise is the big blind again. */
+    BettingRound clearFullRaise() {
+        return new BettingRound(currentHighestBet, allPlayersHadInitialTurn, actedPlayers, 0, previousBets);
     }
 
     /** Returns a copy that records the player's turn and their bet after it. */
-    BettingRound withTurnTaken(String playerName, int betAfterTurn) {
+    BettingRound recordTurn(String playerName, int betAfterTurn) {
         Set<String> acted = new HashSet<>(actedPlayers);
         acted.add(playerName);
         Map<String, Integer> bets = new HashMap<>(previousBets);
@@ -61,7 +71,7 @@ public record BettingRound(
     }
 
     /** Returns a copy in which nobody has acted. */
-    BettingRound withoutActedPlayers() {
+    BettingRound clearActedPlayers() {
         return new BettingRound(currentHighestBet, allPlayersHadInitialTurn, Set.of(), lastFullRaise, previousBets);
     }
 }

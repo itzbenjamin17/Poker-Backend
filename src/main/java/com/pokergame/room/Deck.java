@@ -1,5 +1,6 @@
 package com.pokergame.room;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /** A shuffled deck and the position of the next card to deal. */
@@ -17,16 +18,15 @@ public record Deck(List<Card> cards, int next) {
         }
     }
 
-    /**
-     * Deals the next card.
-     *
-     * @throws IllegalStateException if no cards are left
-     */
-    public Dealt deal() {
-        if (next >= cards.size()) {
-            throw new IllegalStateException("The deck has no cards left.");
+    /** Returns all 52 cards, suit by suit and rank by rank, in a new modifiable list. */
+    public static List<Card> listAllCards() {
+        List<Card> cards = new ArrayList<>(Suit.values().length * Rank.values().length);
+        for (Suit suit : Suit.values()) {
+            for (Rank rank : Rank.values()) {
+                cards.add(new Card(rank, suit));
+            }
         }
-        return new Dealt(cards.get(next), new Deck(cards, next + 1));
+        return cards;
     }
 
     /**
@@ -50,10 +50,6 @@ public record Deck(List<Card> cards, int next) {
     @Override
     public String toString() {
         return "Deck[next=" + next + ", remaining=" + remaining() + ", cards=<hidden>]";
-    }
-
-    /** The card dealt and the deck that remains. */
-    public record Dealt(Card card, Deck rest) {
     }
 
     /** The cards dealt, in order, and the deck that remains. */

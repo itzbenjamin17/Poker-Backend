@@ -27,8 +27,13 @@ public record Member(String name, String membershipId, boolean connected) {
         return "Member[name=" + name + ", membershipId=<hidden>, connected=" + connected + "]";
     }
 
-    /** Returns a copy that is connected or not. */
-    Member withConnected(boolean newConnected) {
-        return new Member(name, membershipId, newConnected);
+    /** Returns a copy that has a WebSocket open. */
+    Member markConnected() {
+        return new Member(name, membershipId, true);
+    }
+
+    /** Returns a copy that has no WebSocket open. */
+    Member markDisconnected() {
+        return new Member(name, membershipId, false);
     }
 }

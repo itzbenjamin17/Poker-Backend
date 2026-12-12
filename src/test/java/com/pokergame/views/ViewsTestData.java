@@ -253,13 +253,7 @@ final class ViewsTestData {
 
     /** A fresh 52-card list in a fixed order. */
     static List<Card> cards() {
-        List<Card> cards = new ArrayList<>();
-        for (Suit suit : Suit.values()) {
-            for (Rank rank : Rank.values()) {
-                cards.add(new Card(rank, suit));
-            }
-        }
-        return cards;
+        return Deck.listAllCards();
     }
 
     /** The code the frontend reads for a card, worked out here so the tests do not reuse the code under test. */

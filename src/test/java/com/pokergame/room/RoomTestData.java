@@ -314,13 +314,7 @@ final class RoomTestData {
 
     /** A fresh 52-card list in a fixed order. */
     static List<Card> cards() {
-        List<Card> cards = new ArrayList<>();
-        for (Suit suit : Suit.values()) {
-            for (Rank rank : Rank.values()) {
-                cards.add(new Card(rank, suit));
-            }
-        }
-        return cards;
+        return Deck.listAllCards();
     }
 
     /** A game of alice and bob with nothing special filled in; pass a game end to make it over. */

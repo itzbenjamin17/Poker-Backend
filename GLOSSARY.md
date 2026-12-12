@@ -38,6 +38,9 @@ The per-room lock managed by `RoomCoordinator` and held via a `LockLease` so onl
 **Game**:
 The live poker match running inside a `Room` (sharing the same ID), tracking the deck, seated players, chip stacks, betting rounds, and pots across hands.
 
+**GameFlow**:
+The part of a room that decides what happens next in a running game once a command or a timer has been applied: settle the hand, run the board out, deal the next street, open the ready gate, deal the next hand, take players out, end the game. It also starts and stops the hand timers.
+
 **Hand / round**:
 One deal and betting sequence ending in showdown, distinct from game completion.
 

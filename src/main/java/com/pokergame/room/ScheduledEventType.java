@@ -5,7 +5,6 @@ public enum ScheduledEventType {
     AUTO_ADVANCE,
     READY_OPEN,
     READY_TIMEOUT,
-    NEW_HAND,
     CLEANUP,
     TURN_TIMEOUT,
     GAME_END,

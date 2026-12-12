@@ -28,8 +28,15 @@ public sealed interface RoomCommand {
         }
     }
 
+    /** A command a player sends for themselves, as opposed to one the server sends. */
+    sealed interface PlayerCommand extends RoomCommand {
+
+        /** Returns the player the command is for. */
+        String playerName();
+    }
+
     /** A player leaves. */
-    record LeaveRoom(String playerName) implements RoomCommand {
+    record LeaveRoom(String playerName) implements PlayerCommand {
 
         /** Checks that the name is present. */
         public LeaveRoom {
@@ -38,7 +45,7 @@ public sealed interface RoomCommand {
     }
 
     /** The host asks to start the game. */
-    record StartGame(String playerName) implements RoomCommand {
+    record StartGame(String playerName) implements PlayerCommand {
 
         /** Checks that the name is present. */
         public StartGame {
@@ -51,7 +58,7 @@ public sealed interface RoomCommand {
      *
      * @param amount for a bet or raise, otherwise 0
      */
-    record PlayerActed(String playerName, PlayerAction action, int amount) implements RoomCommand {
+    record PlayerActed(String playerName, PlayerAction action, int amount) implements PlayerCommand {
 
         /** Checks that the name and action are present. */
         public PlayerActed {
@@ -61,7 +68,7 @@ public sealed interface RoomCommand {
     }
 
     /** A player marks ready for the next hand. */
-    record PlayerReady(String playerName) implements RoomCommand {
+    record PlayerReady(String playerName) implements PlayerCommand {
 
         /** Checks that the name is present. */
         public PlayerReady {
@@ -70,7 +77,7 @@ public sealed interface RoomCommand {
     }
 
     /** A player takes back their ready mark. */
-    record PlayerUnready(String playerName) implements RoomCommand {
+    record PlayerUnready(String playerName) implements PlayerCommand {
 
         /** Checks that the name is present. */
         public PlayerUnready {
@@ -79,7 +86,7 @@ public sealed interface RoomCommand {
     }
 
     /** A player claims the win because everyone else has gone. */
-    record ClaimWin(String playerName) implements RoomCommand {
+    record ClaimWin(String playerName) implements PlayerCommand {
 
         /** Checks that the name is present. */
         public ClaimWin {

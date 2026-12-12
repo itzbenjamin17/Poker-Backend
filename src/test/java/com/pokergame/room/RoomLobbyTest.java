@@ -142,6 +142,26 @@ class RoomLobbyTest {
     }
 
     @Test
+    void givenLobbyAndStartedGame_whenAskingWhyNobodyCanJoin_thenOnlyAStartedGameHasAReason() {
+        Room lobby = RoomTestData.lobbyOf("bob");
+        Room started = RoomTestData.startedWith(RoomTestData.deck(""), "bob");
+
+        assertThat(lobby.findJoinRefusal()).isEmpty();
+        assertThat(started.findJoinRefusal()).contains(new Rejected(RejectionCode.GAME_ALREADY_STARTED,
+                "Cannot join room. The game has already started."));
+    }
+
+    @Test
+    void givenMembers_whenAskingIfSomeoneIsOne_thenTheExactNameAndMembershipIdMustMatch() {
+        Room room = RoomTestData.lobbyOf("bob");
+
+        assertThat(room.hasMember("bob", "membership-bob")).isTrue();
+        assertThat(room.hasMember("bob", RoomTestData.ALICE_MEMBERSHIP_ID)).isFalse();
+        assertThat(room.hasMember("BOB", "membership-bob")).isFalse();
+        assertThat(room.hasMember("carol", "m-carol")).isFalse();
+    }
+
+    @Test
     void givenStartedGame_whenJoining_thenGameAlreadyStarted() {
         Room room = RoomTestData.startedWith(RoomTestData.deck(""), "bob");
 
@@ -185,7 +205,7 @@ class RoomLobbyTest {
 
         Applied applied = (Applied) outcome(room, new LeaveRoom("alice"));
 
-        assertThat(applied.closesRoom()).isTrue();
+        assertThat(applied.findRoomClosed()).contains(new RoomClosed(Optional.of(ClosedReason.HOST_LEFT)));
         assertThat(applied.events()).containsExactly(new RoomClosed(Optional.of(ClosedReason.HOST_LEFT)));
         assertThat(applied.next().scheduledEvents()).isEmpty();
         assertThat(applied.next().members()).isEqualTo(room.members());

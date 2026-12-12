@@ -110,21 +110,21 @@ record Room(String roomId, RoomConfig config, List<Member> members, String host,
             Map<ScheduledEventKey, ScheduledEvent> scheduledEvents, long timerVersionCounter) {
     Room { members = List.copyOf(members); scheduledEvents = Map.copyOf(scheduledEvents); }
     static Outcome create(CreateRoom command, Instant now, RoomTimings timings) { ... }   // not a RoomCommand: there is no room to handle it yet
-    // withX(...) methods return a new Room; nothing ever changes an existing one
+    // named consequences (addMember, markDisconnected, endGame, ...) return a new Room; nothing ever changes an existing one
 }
 ```
 
 - **Room settings.** `RoomSettings` holds what the creator chose: room name, player cap, blinds, buy-in and the hashed password. Its constructor checks only that no part is null, so `web` can always build one. `RoomConfig` is `RoomSettings` plus `createdAt`. `CreateRoom` carries `roomId`, the host's name and `membershipId`, and a `RoomSettings`. `Room.create` is the one place that refuses settings that break a game rule or have a blank room name (`INVALID_ROOM_SETTINGS`); the `RoomConfig` constructor repeats that check only as a last defence.
 - Every field is a record, an enum, a primitive, a `String`, an `Instant`, an `Optional` of one of these, or an unmodifiable collection. A unit test checks that every collection refuses changes.
 - **Redacted `toString()`.** A record prints every field by default, so any record holding a password hash, hole cards or deck cards overrides `toString()` to hide them. A unit test checks that those values never appear in `toString()`.
-- A deal returns the card and a new `Deck` whose next-card position has moved forward by one. The shuffled list is shared, never copied:
+- A deal returns the cards and a new `Deck` whose next-card position has moved forward past them. The shuffled list is shared, never copied:
 
   ```java
   record Deck(List<Card> cards, int next) {
       Deck { cards = List.copyOf(cards); }
-      Dealt deal() { return new Dealt(cards.get(next), new Deck(cards, next + 1)); }
+      DealtCards deal(int count) { return new DealtCards(cards.subList(next, next + count), new Deck(cards, next + count)); }
   }
-  record Dealt(Card card, Deck rest) {}
+  record DealtCards(List<Card> cards, Deck rest) {}
   ```
 - New state reuses every unchanged part, so a command creates only a few small objects.
 - **Read-only queries** such as `legalActions()`, `minRaise()`, `claimWinEligible(player)` and `lobbyExpired(now)` are public methods on the records, so `views` never repeats a betting rule. They are not record components, so they are never saved.
@@ -132,17 +132,36 @@ record Room(String roomId, RoomConfig config, List<Member> members, String host,
 
 ### Rules: a command in, an outcome out
 
-There is no separate rules class: callers tell the room what happened. Only the runtime calls `handle`; inside the `room` package it routes each command to a package-private rule class: `LobbyRules` (join, leave, start, host transfer), `DealingRules` (blinds, dealing, first turn), `BettingRules` (actions, moving the turn and phase), `ReadyRules` (ready, unready, countdown, next hand), `DepartureRules` (disconnect, grace, forfeit, claim-win) and `EndingRules` (game end, inactivity, cleanup).
+There is no separate rules class: callers tell the room what happened. Only the runtime calls `handle`. Inside the `room` package the code has four layers, and a call only goes down a layer:
+
+1. **Router:** `Room.handle`, `route` and `handleTimer`. A fired timer goes to a handler, or straight to `GameFlow` when there is nothing to check first.
+2. **Handlers**, one package-private class per kind of command: `LobbyRules` (join, leave, start the game), `BettingRules` (act, legal actions, minimum raise), `ReadyRules` (ready, unready) and `DepartureRules` (disconnect, reconnect, claim win, server restarted, a turn or a disconnect grace running out in a game). A handler checks everything first, applies one consequence, then calls `GameFlow`. **Handlers never call each other.**
+3. **`GameFlow`**, package-private: the one place that decides what happens next and starts or stops the hand timers (`TURN_TIMEOUT`, `AUTO_ADVANCE`, `READY_OPEN`, `READY_TIMEOUT`, `GAME_END`). It settles the hand, runs the board out, deals the next street, starts the turn timer, opens the ready gate, deals the next hand, takes players out of a game and ends the game. It never calls a handler.
+4. **Consequences:** named poker methods on `Room`, `Game`, `Player`, `Seating` and `BettingRound` (`call`, `dealNextStreet`, `settleHand`, `markDisconnected`, `endByForfeit`, ...). They change state and return the new record; they never decide what comes next and never call `GameFlow`. `Game` consequences take no `Instant` and no `RoomTimings`, and each returns a legal resting state (after `call`, the turn has already passed on). `Room` consequences own disconnect grace, the two inactivity timers and `CLEANUP`. Below them sit the stateless maths: `PotCalculator`, `ShowdownResolver`, `HandEvaluator` and `Deck`.
+
+The `withX` copy methods are private to their record, except `Room.withGame`, which is package-private for `GameFlow`. So no rule builds state field by field. The `stateRevision` rule stays in one place, `Room.countRevision`, and the stale-timer check in `Room.handleTimer`.
 
 ```java
-// on Room
+// on Room: the router
 public Outcome handle(RoomCommand command, Instant now, Deck freshDeck, RoomTimings timings) {
+    return countRevision(route(command, now, freshDeck, timings));
+}
+
+private Outcome route(RoomCommand command, Instant now, Deck freshDeck, RoomTimings timings) {
     return switch (command) {
-        case StartGame s   -> DealingRules.startGame(this, s, now, freshDeck, timings);
+        case StartGame s   -> LobbyRules.startGame(this, s, now, freshDeck, timings);
         case PlayerReady r -> ReadyRules.markReady(this, r, now, freshDeck, timings);   // may start a hand
-        case PlayerActed a -> BettingRules.apply(this, a, now, timings);              // ignores the deck
+        case PlayerActed a -> BettingRules.apply(this, a, now, timings);                // ignores the deck
+        case TimerFired f  -> handleTimer(f, now, freshDeck, timings);
         // ...
     };
+}
+
+// a handler: check everything, apply one consequence, then ask GameFlow what happens next
+static Outcome markReady(Room room, PlayerReady command, Instant now, Deck freshDeck, RoomTimings timings) {
+    // ... refuse if the countdown is closed, the player is out, ...
+    Room ready = room.markReady(command.playerName(), now, timings);
+    return new Applied(GameFlow.completeCountdownIfEveryoneReady(ready, now, freshDeck, timings), List.of());
 }
 
 sealed interface RoomCommand  // JoinRoom, LeaveRoom, StartGame, PlayerActed, PlayerReady, PlayerUnready,
@@ -164,7 +183,7 @@ sealed interface DomainEvent  // PlayerNotice, MembershipEnded, RoomClosed(Optio
   - membership and lookup (from `runtime`): `MEMBERSHIP_ENDED`, `ROOM_NOT_FOUND`, `GAME_NOT_FOUND`
   - review: `GAME_STILL_RUNNING`
 
-  The list is a starting point; step 1's mapping table decides the final set. `room` and `runtime` both return `Rejected`. Rate limits, malformed JSON and bean validation never reach the runtime; they stay in `web`.
+  The list is a starting point; step 1's mapping table decides the final set. `room` returns `Rejected`; `runtime` returns `Refused`. Rate limits, malformed JSON and bean validation never reach the runtime; they stay in `web`.
 - **Rules that live in `room`:**
   - host-only start, whose turn it is, legal actions, claim-win eligibility
   - disconnect grace and forfeit, including a player who joins and never opens a WebSocket: their grace starts at join, as `WebSocketEventListener.registerInitialConnection` does today
@@ -173,7 +192,7 @@ sealed interface DomainEvent  // PlayerNotice, MembershipEnded, RoomClosed(Optio
   - lobby and game inactivity
   - overdue deadlines before their timer fires (see Runtime)
   - what happens after a server restart
-- **Scheduled events are data.** Each scheduled event in `Room.scheduledEvents` has a kind (`ScheduledEventKind`: which timer it is, and so what happens when it fires), an `Instant`, a `timerVersion` (ADR-0006) and, for disconnect grace, the player's name. The kinds are today's `ScheduledGameTask` values (`AUTO_ADVANCE`, `READY_OPEN`, `READY_TIMEOUT`, `NEW_HAND`, `CLEANUP`, `TURN_TIMEOUT`, `GAME_END`) plus disconnect grace, game inactivity and lobby inactivity. They form one enum, `ScheduledEventKind`. Scheduled events are kept in a map keyed by `ScheduledEventKey` (kind, plus the player for disconnect grace), so there is never more than one per key. Each new scheduled event takes its `timerVersion` from `timerVersionCounter`, which only ever goes up, so a version is never reused, even after disconnect, reconnect and disconnect again. A fired timer arrives as `TimerFired(kind, playerName, timerVersion)`, with `playerName` empty except for disconnect grace. It is current when all three match a scheduled event the room still wants; otherwise the room ignores it.
+- **Scheduled events are data.** Each scheduled event in `Room.scheduledEvents` has a kind (`ScheduledEventKind`: which timer it is, and so what happens when it fires), an `Instant`, a `timerVersion` (ADR-0006) and, for disconnect grace, the player's name. The kinds are today's `ScheduledGameTask` values (`AUTO_ADVANCE`, `READY_OPEN`, `READY_TIMEOUT`, `CLEANUP`, `TURN_TIMEOUT`, `GAME_END`; `NEW_HAND` is dropped because nothing starts it) plus disconnect grace, game inactivity and lobby inactivity. They form one enum, `ScheduledEventKind`. Scheduled events are kept in a map keyed by `ScheduledEventKey` (kind, plus the player for disconnect grace), so there is never more than one per key. Each new scheduled event takes its `timerVersion` from `timerVersionCounter`, which only ever goes up, so a version is never reused, even after disconnect, reconnect and disconnect again. A fired timer arrives as `TimerFired(kind, playerName, timerVersion)`, with `playerName` empty except for disconnect grace. It is current when all three match a scheduled event the room still wants; otherwise the room ignores it.
 - **One disconnect deadline per player.** Each player whose grace is running has their own deadline, so several players can be in grace at once, each with their own version.
 
 ### Runtime: the only way to change a room
@@ -205,31 +224,31 @@ private Outcome execute(String roomId, Caller caller, RoomCommand command) {
 // Every change goes through here: commands, create (before = null) and startup.
 private void apply(String roomId, Room before, Applied applied, Instant now) {
     Room next = applied.next();                                  // stateRevision already set by room
-    Broadcasts out = applied.closesRoom()
+    Optional<RoomClosed> closed = applied.findRoomClosed();     // the outcome carries a RoomClosed event, or not
+    Broadcasts out = closed.isPresent()
             ? Broadcasts.none()                                  // the RoomClosed event carries the closing message
             : broadcasts(before, next, now);                     // runtime picks which views to build; build first: a failure here keeps `before`
-    if (applied.closesRoom()) {                                  // the outcome carries a RoomClosed event
+    if (closed.isPresent()) {
         rooms.remove(roomId);
         roomNames.release(before);
         connections.clear(roomId);
         store.delete(roomId);                                    // never throws: a failed delete is retried
-        roomTimers.sync(roomId, List.of(), fired -> {});     // stops every timer
     } else {
         rooms.put(roomId, next);                                  // keep the new state
         roomNames.update(before, next);                              // free the name when the game ends
         connections.remove(roomId, applied.events());      // MembershipEnded: drop that player's sessions
         store.save(roomId, next);                                // never throws: failures are retried (ADR-0001)
-        roomTimers.sync(roomId, List.copyOf(next.scheduledEvents().values()),
-                fired -> timerFired(roomId, fired));
     }
+    roomTimers.sync(roomId, List.copyOf(next.scheduledEvents().values()),   // a closed room wants no timers: this stops them all
+            fired -> timerFired(roomId, fired));
     publisher.send(out, applied.events());                        // a send failure is logged; the new state stays
 }
 
-// What web calls. Each returns Result<T>: Ok(T) or Rejected. None of them hands web a Room.
+// What web calls. Each returns Result<T>: Ok(T) or Refused. None of them hands web a Room.
 public Result<CreatedRoom> create(RoomSettings settings, String hostName);   // web builds RoomSettings, with the password already hashed
 public Optional<String> findRoomId(String roomName);             // name index, no room lock
 public Result<Joined> join(String roomId, String playerName, Predicate<String> passwordMatches);
-public Result<Submitted> submit(String roomId, Caller.Player caller, RoomCommand command);
+public Result<Optional<PublicGameStateResponse>> submit(String roomId, Caller.Player caller, RoomCommand.PlayerCommand command);
 public Result<RoomDataResponse> readRoom(String roomId, Caller.Player caller);
 public Result<PublicGameStateResponse> readPublicState(String roomId, Caller.Player caller);
 public Result<PrivatePlayerState> readPrivateState(String roomId, Caller.Player caller);
@@ -266,7 +285,7 @@ public void onSocketDisconnected(Caller.Player caller, String sessionId);
   - The room is marked unsaved.
   - The latest state is retried every `poker.persistence.retry-interval-ms` (5 s by default) and on the next change, under the room lock.
   - Each failure is logged. Health stays UP: it reports only whether startup recovery has finished.
-- **Room closed** (the `closesRoom` branch above, which builds no views): the room leaves `rooms`, its name and connections are released, its timers stop, and `RoomStore.delete` removes it. A failed delete is retried like a failed save.
+- **Room closed** (the `RoomClosed` branch above, which builds no views): the room leaves `rooms`, its name and connections are released, its timers stop, and `RoomStore.delete` removes it. A failed delete is retried like a failed save.
 
 #### Connections (inside `runtime`)
 

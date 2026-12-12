@@ -22,7 +22,7 @@ final class ShowdownResolver {
         return players.stream()
                 .map(player -> {
                     HandEvaluationResult result = HAND_EVALUATOR.getBestHand(communityCards, player.holeCards());
-                    return player.withBestHand(result.bestHand(), result.handRank());
+                    return player.showBestHand(result.bestHand(), result.handRank());
                 })
                 .toList();
     }
@@ -54,9 +54,8 @@ final class ShowdownResolver {
             }
         }
         List<Player> paid = players.stream()
-                .map(player -> player.withChips(player.chips()
-                        + refunds.getOrDefault(player.name(), 0)
-                        + potWinnings.getOrDefault(player.name(), 0)))
+                .map(player -> player.winChips(
+                        refunds.getOrDefault(player.name(), 0) + potWinnings.getOrDefault(player.name(), 0)))
                 .toList();
         return new Distribution(paid, new HandPayout(potWinnings, refunds, winners, remainder, wentToShowdown));
     }
