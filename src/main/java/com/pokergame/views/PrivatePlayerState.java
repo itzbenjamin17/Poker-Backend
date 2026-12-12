@@ -15,8 +15,8 @@ public record PrivatePlayerState(
         List<String> holeCards
 ) {
 
-    /** Copies the card list; a missing list becomes empty. */
+    /** Copies the card list. */
     public PrivatePlayerState {
-        holeCards = holeCards == null ? List.of() : List.copyOf(holeCards);
+        holeCards = List.copyOf(holeCards);
     }
 }

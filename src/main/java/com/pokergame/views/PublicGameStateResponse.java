@@ -17,8 +17,8 @@ import java.util.List;
  * @param claimWinAvailable             whether an immediate disconnect win claim is available
  * @param handSettled                   whether the current hand has been paid out
  * @param carryOverAmount               unresolved chip amount carried to a later hand
- * @param minimumBetAmount              minimum incremental bet, or {@code null} when no actor can bet
- * @param minimumRaiseAmount            minimum incremental full raise, or {@code null} when no actor can raise
+ * @param minimumBetAmount              minimum incremental bet, or {@code null} when it is nobody's turn
+ * @param minimumRaiseAmount            minimum incremental full raise, or {@code null} when it is nobody's turn
  * @param stateRevision                 increases within a hand and restarts at 1 for each new hand
  * @param turnDeadlineEpochMs           absolute deadline for the current turn, or {@code null}
  * @param inactivityDeadlineEpochMs     deadline for game inactivity abandonment, or {@code null}
@@ -58,11 +58,11 @@ public record PublicGameStateResponse(
 
     /** Copies the lists. */
     public PublicGameStateResponse {
-        pots = pots == null ? null : List.copyOf(pots);
-        communityCards = communityCards == null ? null : List.copyOf(communityCards);
-        players = players == null ? null : List.copyOf(players);
+        pots = List.copyOf(pots);
+        communityCards = List.copyOf(communityCards);
+        players = List.copyOf(players);
         winners = winners == null ? null : List.copyOf(winners);
-        legalActions = legalActions == null ? null : List.copyOf(legalActions);
+        legalActions = List.copyOf(legalActions);
     }
 
     /**

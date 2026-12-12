@@ -25,7 +25,7 @@ final class BettingRules {
         Game game = room.game().orElseThrow();
         int bigBlind = room.config().settings().bigBlind();
         Player player = game.currentPlayer().orElseThrow();
-        refused = validateAction(game, bigBlind, player, command.action(), command.amount());
+        refused = validateAction(room, game, player, command.action(), command.amount());
         if (refused.isPresent()) {
             return refused.get();
         }
@@ -83,16 +83,17 @@ final class BettingRules {
         return Optional.empty();
     }
 
-    private static Optional<Rejected> validateAction(Game game, int bigBlind, Player player, PlayerAction action,
+    private static Optional<Rejected> validateAction(Room room, Game game, Player player, PlayerAction action,
             int amount) {
         if (amount < 0) {
             return refuse(RejectionCode.ILLEGAL_ACTION, "Amount must be positive.");
         }
+        int bigBlind = room.config().settings().bigBlind();
         return switch (action) {
             case FOLD -> Optional.empty();
             case CHECK -> validateCheck(game, player);
             case CALL -> validateCall(game, player);
-            case BET -> validateBet(game, bigBlind, player, amount);
+            case BET -> validateBet(game, room.getMinBet(), player, amount);
             case RAISE -> validateRaise(game, bigBlind, player, amount);
             case ALL_IN -> validateAllIn(game, bigBlind, player);
         };
@@ -115,7 +116,7 @@ final class BettingRules {
         return Optional.empty();
     }
 
-    private static Optional<Rejected> validateBet(Game game, int bigBlind, Player player, int amount) {
+    private static Optional<Rejected> validateBet(Game game, int minBet, Player player, int amount) {
         if (!game.hasOpponentWhoCanAct(player)) {
             return refuseForEveryoneElseAllIn(game, player, RejectionCode.BET_NOT_AVAILABLE);
         }
@@ -130,9 +131,9 @@ final class BettingRules {
         if (amount > player.chips()) {
             return refuseForInsufficientChips(player, amount);
         }
-        if (amount < bigBlind && amount < player.chips()) {
+        if (amount < minBet && amount < player.chips()) {
             return refuse(RejectionCode.MIN_BET,
-                    "The minimum bet is " + bigBlind + " chips (you entered " + amount + ").");
+                    "The minimum bet is " + minBet + " chips (you entered " + amount + ").");
         }
         return Optional.empty();
     }

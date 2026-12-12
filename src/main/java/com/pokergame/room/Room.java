@@ -192,6 +192,11 @@ public record Room(
                 .orElse(List.of());
     }
 
+    /** Returns the smallest bet allowed; a player with fewer chips may still bet all of them. */
+    public int getMinBet() {
+        return config.settings().bigBlind();
+    }
+
     /** Returns the chips the player must put in for the smallest full raise. */
     public int minRaise(String playerName) {
         return game.map(g -> g.getMinRaise(config.settings().bigBlind(), playerName)).orElse(0);

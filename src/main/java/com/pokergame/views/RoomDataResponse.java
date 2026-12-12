@@ -25,9 +25,9 @@ public record RoomDataResponse(
         Long serverTimeEpochMs,
         @JsonInclude(JsonInclude.Include.NON_NULL) String closedReason) {
 
-    /** Copies the player list; a missing list becomes empty. */
+    /** Copies the player list. */
     public RoomDataResponse {
-        players = players == null ? List.of() : List.copyOf(players);
+        players = List.copyOf(players);
     }
 
     /**

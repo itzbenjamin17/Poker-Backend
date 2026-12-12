@@ -8,10 +8,10 @@ import com.pokergame.room.Game;
 import com.pokergame.room.GameEnd;
 import com.pokergame.room.HandPayout;
 import com.pokergame.room.LobbyPhase;
-import com.pokergame.room.Member;
 import com.pokergame.room.Player;
 import com.pokergame.room.ReadyGateState;
 import com.pokergame.room.Room;
+import com.pokergame.room.RoomSettings;
 import com.pokergame.room.ScheduledEvent;
 import com.pokergame.room.ScheduledEventKey;
 import com.pokergame.room.ScheduledEventType;
@@ -46,13 +46,17 @@ public final class Views {
     public static PublicGameStateResponse publicView(Room room, Instant now) {
         requireNonNull(now, "now must not be null");
         Game game = requireGame(room);
+        RoomSettings settings = room.config().settings();
         Optional<GameEnd> end = game.gameEnd();
         boolean abandoned = end.map(GameEnd::abandoned).orElse(false);
-        // An abandoned game keeps the payout of an earlier hand, which is not part of its result.
+        // A game abandoned between hands keeps that hand's payout, which is not part of the game's result.
         Optional<HandPayout> payout = abandoned ? Optional.empty() : game.lastHandPayout();
+        // Empty once the game has ended: no per-hand amounts are shown then.
+        Optional<HandPayout> handAwards = end.isPresent() ? Optional.empty() : payout;
+        List<String> winnerNames = findWinnerNames(game, end, payout);
         // The room clears the turn whenever nobody may act, so the current player is the actor.
-        Optional<Player> actor = game.currentPlayer();
-        String actorName = actor.map(Player::name).orElse(null);
+        Optional<Player> currentPlayer = game.currentPlayer();
+        String actorName = currentPlayer.map(Player::name).orElse(null);
         boolean autoAdvancing = room.autoAdvancing();
         boolean countingDown = game.readyGate() == ReadyGateState.COUNTING_DOWN;
         Optional<String> claimWinPlayer = game.players().stream()
@@ -61,11 +65,12 @@ public final class Views {
                 .findFirst();
 
         List<PublicGameStateResponse.PlayerState> players = game.players().stream()
-                .map(player -> buildPlayerState(room, game, player, actor, end, payout))
+                .map(player -> buildPlayerState(room, game, player, currentPlayer, end, payout, handAwards,
+                        winnerNames))
                 .toList();
 
         return new PublicGameStateResponse(
-                room.config().settings().maxPlayers(),
+                settings.maxPlayers(),
                 game.pot(),
                 game.potBreakdown(),
                 game.uncalledAmount(),
@@ -75,8 +80,8 @@ public final class Views {
                 players,
                 actorName,
                 actorName,
-                findWinnerNames(game, end, payout),
-                end.isPresent() ? null : payout.flatMap(Views::findEqualAward).orElse(null),
+                winnerNames,
+                handAwards.flatMap(Views::findEqualAward).orElse(null),
                 autoAdvancing,
                 autoAdvancing ? AUTO_ADVANCE_MESSAGE : null,
                 countingDown,
@@ -84,15 +89,15 @@ public final class Views {
                 claimWinPlayer.isPresent(),
                 claimWinPlayer.orElse(null),
                 game.handSettled(),
-                end.isPresent() ? null : payout.map(HandPayout::remainder).orElse(null),
-                actor.map(player -> room.legalActions(player.name())).orElse(List.of()),
-                actor.map(player -> room.config().settings().bigBlind()).orElse(null),
-                actor.map(player -> room.minRaise(player.name())).orElse(null),
+                handAwards.map(HandPayout::remainder).orElse(null),
+                currentPlayer.map(player -> room.legalActions(player.name())).orElse(List.of()),
+                currentPlayer.map(player -> room.getMinBet()).orElse(null),
+                currentPlayer.map(player -> room.minRaise(player.name())).orElse(null),
                 game.handNumber(),
                 game.readyGate(),
                 now.toEpochMilli(),
                 game.stateRevision(),
-                actor.map(player -> findEventTime(room, ScheduledEventType.TURN_TIMEOUT))
+                currentPlayer.map(player -> findEventTime(room, ScheduledEventType.TURN_TIMEOUT))
                         .orElse(null),
                 findEventTime(room, ScheduledEventType.GAME_INACTIVITY),
                 end.map(Views::buildGameEnd).orElse(null));
@@ -125,6 +130,7 @@ public final class Views {
     private static RoomDataResponse buildRoomData(Room room, Instant now, String closedReason) {
         requireNonNull(room, "room must not be null");
         requireNonNull(now, "now must not be null");
+        RoomSettings settings = room.config().settings();
         List<RoomDataResponse.RoomPlayer> players = room.members().stream()
                 .map(member -> new RoomDataResponse.RoomPlayer(member.name(), member.name().equals(room.host())))
                 .toList();
@@ -133,11 +139,11 @@ public final class Views {
                 : findEventTime(room, ScheduledEventType.GAME_INACTIVITY);
         return new RoomDataResponse(
                 room.roomId(),
-                room.config().settings().roomName(),
-                room.config().settings().maxPlayers(),
-                room.config().settings().buyIn(),
-                room.config().settings().smallBlind(),
-                room.config().settings().bigBlind(),
+                settings.roomName(),
+                settings.maxPlayers(),
+                settings.buyIn(),
+                settings.smallBlind(),
+                settings.bigBlind(),
                 players,
                 room.canStartGame(),
                 room.phase() != LobbyPhase.LOBBY,
@@ -153,16 +159,18 @@ public final class Views {
     }
 
     private static PublicGameStateResponse.PlayerState buildPlayerState(Room room, Game game, Player player,
-            Optional<Player> actor, Optional<GameEnd> end, Optional<HandPayout> payout) {
-        boolean abandoned = end.map(GameEnd::abandoned).orElse(false);
+            Optional<Player> currentPlayer, Optional<GameEnd> end, Optional<HandPayout> payout,
+            Optional<HandPayout> handAwards, List<String> winnerNames) {
         boolean inHand = player.inHand();
-        boolean showResults = !abandoned && (end.isPresent() || payout.map(p -> !p.winners().isEmpty()).orElse(false));
+        boolean showHand = inHand && payout.isPresent();
         boolean revealCards = payout.map(HandPayout::wentToShowdown).orElse(false) && inHand;
-        Boolean winner = end.isPresent()
-                ? end.get().winner().map(player.name()::equals).orElse(false)
-                : payout.map(p -> p.winners().contains(player.name())).orElse(null);
-        Integer chipsWon = end.isPresent() ? null : payout.map(p -> p.potWinnings().getOrDefault(player.name(), 0))
-                .orElse(null);
+        Boolean isWinner = winnerNames == null ? null : winnerNames.contains(player.name());
+        Integer chipsWon = handAwards.map(p -> p.potWinnings().getOrDefault(player.name(), 0)).orElse(null);
+        // A finished game sends an empty best hand rather than none.
+        List<String> bestHand = end.isPresent() ? List.of() : null;
+        if (showHand) {
+            bestHand = formatCards(player.bestHand());
+        }
         return new PublicGameStateResponse.PlayerState(
                 player.name(),
                 player.name(),
@@ -170,14 +178,14 @@ public final class Views {
                 player.currentBet(),
                 resolveStatus(room, player),
                 player.allIn(),
-                actor.map(player::equals).orElse(false),
+                currentPlayer.map(player::equals).orElse(false),
                 player.folded(),
                 game.seating().smallBlind().map(player.name()::equals).orElse(false),
                 game.seating().bigBlind().map(player.name()::equals).orElse(false),
                 game.seating().dealer().map(player.name()::equals).orElse(false),
-                showResults && inHand ? player.handRank() : null,
-                showResults && inHand ? formatCards(player.bestHand()) : (end.isPresent() ? List.of() : null),
-                winner,
+                showHand ? player.handRank() : null,
+                bestHand,
+                isWinner,
                 chipsWon,
                 revealCards ? formatCards(player.holeCards()) : null,
                 findEventTime(room, ScheduledEventKey.disconnectGrace(player.name())),
@@ -192,14 +200,11 @@ public final class Views {
         if (player.folded()) {
             return "FOLDED";
         }
-        if (room.members().stream().anyMatch(member -> isDisconnected(member, player))) {
+        if (room.members().stream()
+                .anyMatch(member -> member.name().equals(player.name()) && !member.connected())) {
             return "DISCONNECTED";
         }
         return player.allIn() ? "ALL_IN" : "ACTIVE";
-    }
-
-    private static boolean isDisconnected(Member member, Player player) {
-        return member.name().equals(player.name()) && !member.connected();
     }
 
     private static List<String> findWinnerNames(Game game, Optional<GameEnd> end, Optional<HandPayout> payout) {
@@ -240,11 +245,11 @@ public final class Views {
     }
 
     private static List<String> formatCards(List<Card> cards) {
-        return cards.stream().map(Views::formatCard).toList();
+        return cards.stream().map(Views::encodeCard).toList();
     }
 
     // The compact code the frontend reads: rank then the first letter of the suit, such as "AS" or "10D".
-    private static String formatCard(Card card) {
+    private static String encodeCard(Card card) {
         String rank = switch (card.rank()) {
             case JACK -> "J";
             case QUEEN -> "Q";
