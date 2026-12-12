@@ -513,7 +513,9 @@ final class PokerTestClient implements AutoCloseable {
      * @return HTTP status code from the upgrade response line
      */
     int websocketHandshakeStatus(String origin) {
-        try (Socket socket = new Socket("localhost", port)) {
+        try (Socket socket = new Socket("localhost", port);
+                BufferedReader response = new BufferedReader(
+                        new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))) {
             socket.setSoTimeout((int) timeout.toMillis());
             String request = "GET /ws HTTP/1.1\r\n"
                     + "Host: localhost:" + port + "\r\n"
@@ -525,8 +527,7 @@ final class PokerTestClient implements AutoCloseable {
                     + "\r\n";
             socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
-            String statusLine = new BufferedReader(
-                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII)).readLine();
+            String statusLine = response.readLine();
             assertThat(statusLine).as("WebSocket handshake status line").isNotBlank();
             return Integer.parseInt(statusLine.split(" ")[1]);
         } catch (IOException ex) {
