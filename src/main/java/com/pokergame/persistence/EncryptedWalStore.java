@@ -2,8 +2,10 @@ package com.pokergame.persistence;
 
 import static java.util.Objects.requireNonNull;
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect.Visibility;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.PropertyAccessor;
 import com.pokergame.room.Room;
 import com.pokergame.room.ScheduledEventKey;
 import com.pokergame.room.ScheduledEventType;
@@ -365,6 +367,8 @@ final class EncryptedWalStore implements RoomStore {
         }
     }
 
+    // Saves only the records' components, read from their fields, so a public get or is method on a room record
+    // is never saved as an extra field.
     private static JsonMapper createMapper() {
         SimpleModule eventKeys = new SimpleModule()
                 .addKeySerializer(ScheduledEventKey.class, new EventKeySerializer())
@@ -372,6 +376,10 @@ final class EncryptedWalStore implements RoomStore {
         return JsonMapper.builder()
                 .addModule(eventKeys)
                 .addMixIn(Stage.class, StageMixin.class)
+                .changeDefaultVisibility(checker -> checker
+                        .withVisibility(PropertyAccessor.GETTER, Visibility.NONE)
+                        .withVisibility(PropertyAccessor.IS_GETTER, Visibility.NONE)
+                        .withVisibility(PropertyAccessor.FIELD, Visibility.ANY))
                 .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
                 .disable(DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
