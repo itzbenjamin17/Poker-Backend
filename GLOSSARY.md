@@ -19,19 +19,19 @@ A player who currently belongs to a room. A player becomes a member when they jo
 **membershipId**:
 A unique pass generated each time a player joins a room and embedded in their JWT token; if a player leaves and rejoins, their old token's `membershipId` no longer matches and is rejected.
 
-**RoomCoordinator**:
+**RoomLocks**:
 The single concurrency gatekeeper for each room that locks by the `roomId` string (instead of `synchronized (room)` or `synchronized (game)`) so that only one thread at a time can read, change, roll back, or save a room and its game.
 
 ## Concurrency
 
 **Lock**:
-A concurrency mechanism that allows one thread at a time to run a protected operation for a key. `RoomCoordinator` uses `roomId` as the key, so operations for the same room take turns while operations for different rooms can proceed independently.
+A concurrency mechanism that allows one thread at a time to run a protected operation for a key. `RoomLocks` uses `roomId` as the key, so operations for the same room take turns while operations for different rooms can proceed independently.
 
-**LockLease**:
-An `AutoCloseable` handle representing one successful lock acquisition. The acquiring thread holds the lock until it closes the lease, usually automatically at the end of a try-with-resources block. Like a C file handle represents an open file, a lease represents an acquired lock; closing it releases that acquisition but does not necessarily remove the lock from the registry.
+**RoomLease**:
+An `AutoCloseable` handle representing one successful room lock acquisition. The acquiring thread holds the lock until it closes the lease, usually automatically at the end of a try-with-resources block. Like a C file handle represents an open file, a lease represents an acquired lock; closing it releases that acquisition, and the room's lock entry goes once nobody holds or waits for it.
 
 **Room lock**:
-The per-room lock managed by `RoomCoordinator` and held via a `LockLease` so only one thread operates on a room at a time.
+The per-room lock managed by `RoomLocks` and held via a `RoomLease` so only one thread operates on a room at a time.
 
 ## Game & Hand Progression
 
