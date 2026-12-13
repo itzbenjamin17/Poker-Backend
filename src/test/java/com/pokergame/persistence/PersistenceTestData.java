@@ -228,7 +228,6 @@ final class PersistenceTestData {
      */
     static final class WalFile {
 
-        static final byte PREPARE = 1;
         static final byte COMMIT = 2;
         static final int FRAME_HEADER_BYTES = 8;
 
@@ -263,9 +262,7 @@ final class PersistenceTestData {
 
         /** Returns the payload of the last commit in the file. */
         byte[] readLatestPayload(Path wal) throws IOException, GeneralSecurityException {
-            List<Record> records = read(wal);
-            return records.stream().filter(record -> record.type() == COMMIT).reduce((_, last) -> last)
-                    .orElseThrow().payload();
+            return read(wal).getLast().payload();
         }
 
         /** Writes the file as exactly these frames, replacing any file there. */
@@ -277,12 +274,9 @@ final class PersistenceTestData {
             Files.write(wal, concatenate(frames.toArray(byte[][]::new)));
         }
 
-        /** Writes the file as a prepare and a commit holding {@code payload}, the shape a checkpoint leaves. */
+        /** Writes the file as one commit holding {@code payload}, the shape a checkpoint leaves. */
         void writeCheckpoint(Path wal, String roomId, byte[] payload) throws IOException, GeneralSecurityException {
-            UUID transactionId = UUID.randomUUID();
-            write(wal, roomId, List.of(
-                    new Record(1, transactionId, PREPARE, new byte[0]),
-                    new Record(2, transactionId, COMMIT, payload)));
+            write(wal, roomId, List.of(new Record(1, UUID.randomUUID(), COMMIT, payload)));
         }
 
         /** Returns where each frame starts in the file. */

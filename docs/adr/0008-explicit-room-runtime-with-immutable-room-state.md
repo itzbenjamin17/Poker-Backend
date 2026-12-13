@@ -24,7 +24,7 @@ One runtime, `com.pokergame.runtime.RoomService`, is the only way to change a ro
 
 These parts of ADR-0001 are replaced:
 
-- **The Spring AOP / `@DurableMutation` boundary and the aspect-driven `PREPARE`/`COMMIT` sequence.** The whole write sequence (`PREPARE`, `COMMIT`, a checkpoint after an uncertain tail, the compaction check, recording write failures) now happens inside one call, `RoomStore.save(roomId, room)`. The runtime knows nothing about records, checkpoints or compaction.
+- **The Spring AOP / `@DurableMutation` boundary and the aspect-driven `PREPARE`/`COMMIT` sequence.** `RoomStore.save(roomId, room)` now writes one self-contained encrypted `COMMIT` record per save (dropping the empty `PREPARE` record and halving `fsync`s), plus a checkpoint after an uncertain tail, the compaction check, and recording write failures. The runtime knows nothing about records, checkpoints or compaction.
 - **`RoomSnapshot` and `RoomSnapshotMapper`.** `Room` records are serialized to JSON directly by `persistence`'s own strict Jackson mapper and stored in the same encrypted frames. Record constructors check the same rules on load as on creation, so a saved room that breaks one is quarantined.
 - **The `MEMORY_ONLY` health report and the readiness events.** Health reports only whether startup recovery has finished: DOWN until then, UP after. Save failures show in the logs.
 - **Rolling back a failed change by restoring the pre-change snapshot.** The runtime keeps the old, immutable `Room`; see below.

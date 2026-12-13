@@ -164,7 +164,7 @@ The optional `gameEnd` summary attached to a completed public view, recording th
 ## Persistence & Crash Recovery Terms
 
 **WAL (`EncryptedWalStore`)**:
-The per-room encrypted save file (`<roomId>.wal`, short for Write-Ahead Log) that keeps the room's latest saved state, not a history of hands. Each save writes a prepare record and a commit record; compaction rewrites the file down to the latest state.
+The per-room encrypted save file (`<roomId>.wal`, short for Write-Ahead Log) that keeps the room's latest saved state, not a history of hands. Each save appends one encrypted commit record holding the room's full state; compaction rewrites the file down to the latest state.
 
 **Unsaved room**:
 A room whose latest change could not be written. Play goes on in memory, and the server keeps retrying the save until it works.

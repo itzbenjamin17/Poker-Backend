@@ -94,7 +94,7 @@ HTTP uses stateless JWT authentication: create/join, `/ws`, and health/info endp
 
 [ADR-0001](../adr/0001-encrypted-state-image-wal-with-spring-aop.md) defines the encrypted per-room WAL; [ADR-0008](../adr/0008-explicit-room-runtime-with-immutable-room-state.md) replaces its AOP boundary, snapshots and rollback.
 
-`RoomStore.save(roomId, room)` does the whole write: `PREPARE`, `COMMIT`, a checkpoint after an uncertain tail, and compaction once a file passes `poker.persistence.compact-after-records` or `compact-after-bytes`. AES-256-GCM protects each record (passwords, private cards, deck order, chips, deadlines), binding associated data to the record and room identity. Keep encryption keys separate from WAL files; one room has one writer on one server (never share a WAL volume across instances).
+`RoomStore.save(roomId, room)` does the whole write: one encrypted `COMMIT` record, a checkpoint after an uncertain tail, and compaction once a file passes `poker.persistence.compact-after-records` or `compact-after-bytes`. AES-256-GCM protects each record (passwords, private cards, deck order, chips, deadlines), binding associated data to the record and room identity. Keep encryption keys separate from WAL files; one room has one writer on one server (never share a WAL volume across instances).
 
 `save` and `delete` never throw. A failure is logged and the room joins `unsavedRoomIds()`; accepted play stays in memory and its events are sent once. Once recovery has finished, the runtime retries every `poker.persistence.retry-interval-ms` under each unsaved room's lock, saving the latest live state or deleting a room that is no longer live; the next change to the room saves it as well.
 

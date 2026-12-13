@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -65,13 +66,10 @@ final class EncryptedWalStore implements RoomStore {
     private static final int AAD_FIXED_BYTES = Long.BYTES + 2 * Long.BYTES + Byte.BYTES;
     private static final int AAD_LENGTH_PREFIX_BYTES = Short.BYTES;
     private static final long FIRST_SEQUENCE = 1L;
-    // A fresh WAL written by a checkpoint holds exactly one prepare (1) and one commit (2), so appends resume at 3.
-    private static final long CHECKPOINT_PREPARE_SEQUENCE = FIRST_SEQUENCE;
-    private static final long CHECKPOINT_COMMIT_SEQUENCE = FIRST_SEQUENCE + 1;
-    private static final long SEQUENCE_AFTER_CHECKPOINT = CHECKPOINT_COMMIT_SEQUENCE + 1;
-    // A save appends a prepare record and a commit record to the room's log.
-    private static final int WAL_RECORDS_PER_SAVE = 2;
-    private static final String NEEDS_CHECKPOINT_MESSAGE = "WAL needs a full checkpoint before appending";
+    // A fresh WAL written by a checkpoint holds one commit record (1), so appends resume at 2.
+    private static final long SEQUENCE_AFTER_CHECKPOINT = FIRST_SEQUENCE + 1;
+    private static final byte COMMIT_RECORD_TYPE = 2;
+    private static final int WAL_RECORDS_PER_SAVE = 1;
     private static final String WAL_SUFFIX = ".wal";
     private static final String COMPACTING_SUFFIX = ".wal.compacting";
     private static final String CORRUPTED_SUFFIX = ".wal.corrupted";
@@ -201,20 +199,23 @@ final class EncryptedWalStore implements RoomStore {
         return Set.copyOf(unsavedRooms);
     }
 
-    // Appends an empty PREPARE record; a prepare with no commit after it is ignored on recovery.
-    private WalTransaction prepare(String roomId) {
-        long sequence = nextSequence(roomId);
-        UUID transactionId = UUID.randomUUID();
-        append(roomId, sequence, transactionId, RecordType.PREPARE, new byte[0]);
-        nextSequences.put(roomId, sequence + 1);
-        return new WalTransaction(roomId, transactionId, sequence);
-    }
-
-    // Appends the COMMIT record that matches the prepared transaction, holding the saved room.
-    private void commit(WalTransaction transaction, byte[] payload) {
-        String roomId = transaction.roomId();
-        long sequence = transaction.prepareSequence() + 1;
-        append(roomId, sequence, transaction.transactionId(), RecordType.COMMIT, payload);
+    // Appends the COMMIT record holding the saved room and updates the next sequence once flushed.
+    private void appendCommit(String roomId, long sequence, byte[] payload) {
+        faultInjector.check(WalFaultPoint.BEFORE_COMMIT_WRITE, roomId);
+        byte[] frame = encodeFrame(roomId, sequence, UUID.randomUUID(), payload);
+        Path path = walPath(roomId);
+        boolean createsWal = !Files.exists(path);
+        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+            writeFully(channel, frame);
+            faultInjector.check(WalFaultPoint.BEFORE_FLUSH, roomId);
+            channel.force(true);
+            if (createsWal) {
+                forceDirectory();
+            }
+        } catch (IOException e) {
+            throw new PersistenceException("Cannot flush WAL for room " + roomId, e);
+        }
         nextSequences.put(roomId, sequence + 1);
     }
 
@@ -302,23 +303,19 @@ final class EncryptedWalStore implements RoomStore {
         unsavedRooms.add(roomId);
     }
 
-    // Appends one record, or writes a fresh WAL when the room needs a checkpoint, then compacts a long WAL.
+    // Appends one commit record, or writes a fresh WAL when the room needs a checkpoint, then compacts a long WAL.
     private void writeState(String roomId, StoredRoom stored, boolean mayCompact) {
         byte[] payload = toBytes(stored);
-        WalTransaction transaction = null;
-        if (!checkpointRooms.contains(roomId)) {
-            try {
-                transaction = prepare(roomId);
-            } catch (RuntimeException prepareFailure) {
-                // The checkpoint below replaces the whole WAL, so it repairs whatever the failed prepare left.
-                logStorageUnavailable(roomId, prepareFailure);
-            }
-        }
-        if (transaction == null) {
+        if (checkpointRooms.contains(roomId)) {
             replaceWalWithCurrentState(roomId, payload);
             return;
         }
-        commit(transaction, payload);
+        OptionalLong sequence = findNextSequence(roomId);
+        if (sequence.isEmpty()) {
+            replaceWalWithCurrentState(roomId, payload);
+            return;
+        }
+        appendCommit(roomId, sequence.getAsLong(), payload);
         if (mayCompact && shouldCompact(roomId)) {
             replaceWalWithCurrentState(roomId, payload);
         }
@@ -414,49 +411,30 @@ final class EncryptedWalStore implements RoomStore {
                 roomId, bytesBefore, bytesAfter, durationMs);
     }
 
-    private long nextSequence(String roomId) {
+    private OptionalLong findNextSequence(String roomId) {
         Long cached = nextSequences.get(roomId);
         if (cached != null) {
-            return cached;
+            return OptionalLong.of(cached);
         }
         Path path = walPath(roomId);
         long calculated = FIRST_SEQUENCE;
         if (Files.exists(path)) {
             WalReadResult recovered = readWal(path, roomId);
             if (recovered.incompleteTail()) {
-                throw new PersistenceException(NEEDS_CHECKPOINT_MESSAGE);
+                return OptionalLong.empty();
             }
             calculated = recovered.nextSequence();
         }
         nextSequences.put(roomId, calculated);
-        return calculated;
+        return OptionalLong.of(calculated);
     }
 
-    private void append(String roomId, long sequence, UUID transactionId, RecordType type, byte[] payload) {
-        faultInjector.check(type == RecordType.PREPARE ? WalFaultPoint.BEFORE_PREPARE_WRITE
-                : WalFaultPoint.BEFORE_COMMIT_WRITE, roomId);
-        byte[] frame = encodeFrame(roomId, sequence, transactionId, type, payload);
-        Path path = walPath(roomId);
-        boolean createsWal = !Files.exists(path);
-        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
-            writeFully(channel, frame);
-            faultInjector.check(WalFaultPoint.BEFORE_FLUSH, roomId);
-            channel.force(true);
-            if (createsWal) {
-                forceDirectory();
-            }
-        } catch (IOException e) {
-            throw new PersistenceException("Cannot flush WAL for room " + roomId, e);
-        }
-    }
-
-    private byte[] encodeFrame(String roomId, long sequence, UUID transactionId, RecordType type, byte[] payload) {
+    private byte[] encodeFrame(String roomId, long sequence, UUID transactionId, byte[] payload) {
         try {
             String keyId = keyring.getCurrentKeyId();
             byte[] nonce = new byte[NONCE_LENGTH];
             secureRandom.nextBytes(nonce);
-            byte[] aad = associatedData(roomId, sequence, transactionId, type, keyId);
+            byte[] aad = associatedData(roomId, sequence, transactionId, keyId);
             Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, keyring.getCurrentKey(), new GCMParameterSpec(GCM_TAG_BITS, nonce));
             cipher.updateAAD(aad);
@@ -484,7 +462,6 @@ final class EncryptedWalStore implements RoomStore {
             boolean incompleteTail = false;
             long validLength = file.length;
             byte[] latest = null;
-            WalRecord pending = null;
             while (bytes.hasRemaining()) {
                 if (bytes.remaining() < FRAME_HEADER_BYTES) {
                     incompleteTail = true;
@@ -509,15 +486,7 @@ final class EncryptedWalStore implements RoomStore {
                     throw new PersistenceException("WAL sequence is missing or reordered for room " + expectedRoomId);
                 }
                 previousSequence = record.sequence();
-                if (record.type() == RecordType.PREPARE) {
-                    pending = record;
-                } else if (pending == null || !pending.transactionId().equals(record.transactionId())
-                        || record.sequence() != pending.sequence() + 1) {
-                    throw new PersistenceException("Committed WAL transaction has no matching prepare");
-                } else {
-                    latest = record.payload();
-                    pending = null;
-                }
+                latest = record.payload();
             }
             return new WalReadResult(latest, previousSequence + 1, incompleteTail, validLength);
         } catch (IOException e) {
@@ -542,7 +511,10 @@ final class EncryptedWalStore implements RoomStore {
         try {
             long sequence = frame.getLong();
             UUID transactionId = new UUID(frame.getLong(), frame.getLong());
-            RecordType type = RecordType.from(frame.get());
+            byte type = frame.get();
+            if (type != COMMIT_RECORD_TYPE) {
+                throw new PersistenceException("Unknown WAL record type");
+            }
             String roomId = readUtf8(frame);
             String keyId = readUtf8(frame);
             int aadLength = frame.position();
@@ -561,7 +533,7 @@ final class EncryptedWalStore implements RoomStore {
             Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, nonce));
             cipher.updateAAD(frame.slice(0, aadLength));
-            return new WalRecord(sequence, transactionId, type, cipher.doFinal(ciphertext));
+            return new WalRecord(sequence, transactionId, cipher.doFinal(ciphertext));
         } catch (PersistenceException e) {
             throw e;
         } catch (Exception e) {
@@ -569,8 +541,7 @@ final class EncryptedWalStore implements RoomStore {
         }
     }
 
-    private static byte[] associatedData(
-            String roomId, long sequence, UUID transactionId, RecordType type, String keyId) {
+    private static byte[] associatedData(String roomId, long sequence, UUID transactionId, String keyId) {
         byte[] room = utf8Bytes(roomId);
         byte[] key = utf8Bytes(keyId);
         return ByteBuffer.allocate(AAD_FIXED_BYTES + AAD_LENGTH_PREFIX_BYTES + room.length
@@ -578,7 +549,7 @@ final class EncryptedWalStore implements RoomStore {
                 .putLong(sequence)
                 .putLong(transactionId.getMostSignificantBits())
                 .putLong(transactionId.getLeastSignificantBits())
-                .put(type.code)
+                .put(COMMIT_RECORD_TYPE)
                 .putShort((short) room.length)
                 .put(room)
                 .putShort((short) key.length)
@@ -587,13 +558,8 @@ final class EncryptedWalStore implements RoomStore {
     }
 
     private void writeFreshWal(Path path, String roomId, byte[] payload) throws IOException {
-        UUID transactionId = UUID.randomUUID();
-        byte[] prepare = encodeFrame(
-                roomId, CHECKPOINT_PREPARE_SEQUENCE, transactionId, RecordType.PREPARE, new byte[0]);
-        byte[] commit = encodeFrame(roomId, CHECKPOINT_COMMIT_SEQUENCE, transactionId, RecordType.COMMIT, payload);
+        byte[] commit = encodeFrame(roomId, FIRST_SEQUENCE, UUID.randomUUID(), payload);
         try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-            faultInjector.check(WalFaultPoint.BEFORE_PREPARE_WRITE, roomId);
-            writeFully(channel, prepare);
             faultInjector.check(WalFaultPoint.BEFORE_COMMIT_WRITE, roomId);
             writeFully(channel, commit);
             faultInjector.check(WalFaultPoint.BEFORE_FLUSH, roomId);
@@ -691,27 +657,7 @@ final class EncryptedWalStore implements RoomStore {
         }
     }
 
-    private enum RecordType {
-        PREPARE((byte) 1), COMMIT((byte) 2);
-        private final byte code;
-
-        RecordType(byte code) {
-            this.code = code;
-        }
-
-        private static RecordType from(byte code) {
-            return switch (code) {
-                case 1 -> PREPARE;
-                case 2 -> COMMIT;
-                default -> throw new PersistenceException("Unknown WAL record type");
-            };
-        }
-    }
-
-    private record WalTransaction(String roomId, UUID transactionId, long prepareSequence) {
-    }
-
-    private record WalRecord(long sequence, UUID transactionId, RecordType type, byte[] payload) {
+    private record WalRecord(long sequence, UUID transactionId, byte[] payload) {
     }
 
     private record WalReadResult(byte[] latestPayload, long nextSequence, boolean incompleteTail, long validLength) {

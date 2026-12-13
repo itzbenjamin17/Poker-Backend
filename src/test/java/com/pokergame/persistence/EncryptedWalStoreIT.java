@@ -202,16 +202,14 @@ class EncryptedWalStoreIT {
     // ---- the file format ----
 
     @Test
-    void givenSavedRoom_whenTheFileIsInspected_thenItHoldsAPrepareAndACommitWithTheRoomEncrypted() throws Exception {
+    void givenSavedRoom_whenTheFileIsInspected_thenItHoldsOneCommitWithTheRoomEncrypted() throws Exception {
         openStore(directory).save("room-format", buildLobby("room-format"));
 
         List<WalFile.Record> records = walFile.read(directory.resolve("room-format.wal"));
 
-        assertEquals(List.of(1L, 2L), records.stream().map(WalFile.Record::sequence).toList());
-        assertEquals(List.of(WalFile.PREPARE, WalFile.COMMIT), records.stream().map(WalFile.Record::type).toList());
-        assertEquals(records.get(0).transactionId(), records.get(1).transactionId());
-        assertEquals(0, records.get(0).payload().length);
-        assertTrue(new String(records.get(1).payload(), StandardCharsets.UTF_8).contains("\"room-format\""));
+        assertEquals(List.of(1L), records.stream().map(WalFile.Record::sequence).toList());
+        assertEquals(List.of(WalFile.COMMIT), records.stream().map(WalFile.Record::type).toList());
+        assertTrue(new String(records.get(0).payload(), StandardCharsets.UTF_8).contains("\"room-format\""));
     }
 
     @Test
@@ -222,11 +220,11 @@ class EncryptedWalStoreIT {
 
         List<WalFile.Record> records = walFile.read(directory.resolve("room-format.wal"));
 
-        assertEquals(List.of(1L, 2L, 3L, 4L), records.stream().map(WalFile.Record::sequence).toList());
+        assertEquals(List.of(1L, 2L), records.stream().map(WalFile.Record::sequence).toList());
     }
 
     @Test
-    void givenRoomRewrittenAfterAFailure_whenSavedAgain_thenTheSequencesResumeAtThree() throws Exception {
+    void givenRoomRewrittenAfterAFailure_whenSavedAgain_thenTheSequencesResumeAtTwo() throws Exception {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>(WalFaultPoint.BEFORE_COMMIT_WRITE);
         EncryptedWalStore store = openStore(directory, failAt(failure));
         store.save("room-resume", buildLobby("room-resume"));
@@ -236,13 +234,13 @@ class EncryptedWalStoreIT {
         store.save("room-resume", buildLobby("room-resume", "bob", "carol"));
 
         List<WalFile.Record> records = walFile.read(directory.resolve("room-resume.wal"));
-        assertEquals(List.of(1L, 2L, 3L, 4L), records.stream().map(WalFile.Record::sequence).toList());
+        assertEquals(List.of(1L, 2L), records.stream().map(WalFile.Record::sequence).toList());
     }
 
     // ---- damage to a room's file ----
 
     @Test
-    void givenPrepareWithoutCommitAfterASave_whenLoaded_thenTheLastSavedStateLoads() {
+    void givenFailedSecondSave_whenLoaded_thenTheLastSavedStateLoads() {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>();
         EncryptedWalStore store = openStore(directory, failAt(failure));
         Room saved = buildLobby("room-prepared");
@@ -282,7 +280,7 @@ class EncryptedWalStoreIT {
 
         assertTrue(cold.unsavedRoomIds().isEmpty());
         assertEquals(Map.of("room-cold", next), openStore(directory).loadAll());
-        assertEquals(2, WalFile.findFrameStarts(Files.readAllBytes(wal)).size());
+        assertEquals(1, WalFile.findFrameStarts(Files.readAllBytes(wal)).size());
     }
 
     @Test
@@ -297,40 +295,37 @@ class EncryptedWalStoreIT {
 
         assertTrue(restarted.unsavedRoomIds().isEmpty());
         assertEquals(Map.of(roomId, next), openStore(directory).loadAll());
-        assertEquals(2, WalFile.findFrameStarts(Files.readAllBytes(directory.resolve(roomId + ".wal"))).size());
+        assertEquals(1, WalFile.findFrameStarts(Files.readAllBytes(directory.resolve(roomId + ".wal"))).size());
     }
 
     @Test
-    void givenPrepareOnlyFile_whenLoaded_thenNoRoomLoadsAndTheFileIsRemoved() {
-        AtomicReference<WalFaultPoint> failure = new AtomicReference<>(WalFaultPoint.BEFORE_COMMIT_WRITE);
-        openStore(directory, failAt(failure)).save("room-prepare-only", buildLobby("room-prepare-only"));
+    void givenFirstFrameTorn_whenLoaded_thenNoRoomLoadsAndTheFileIsRemoved() throws Exception {
+        byte[] bytes = saveRoomAndReadFile("room-torn-first", 1);
+        Files.write(directory.resolve("room-torn-first.wal"), Arrays.copyOf(bytes, 12));
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
         assertTrue(loaded.isEmpty());
-        assertFalse(Files.exists(directory.resolve("room-prepare-only.wal")));
+        assertFalse(Files.exists(directory.resolve("room-torn-first.wal")));
     }
 
     @Test
-    void givenPrepareOnlyFileWithATornTail_whenLoaded_thenNoRoomLoadsAndTheFileIsRemoved() throws Exception {
-        AtomicReference<WalFaultPoint> failure = new AtomicReference<>(WalFaultPoint.BEFORE_COMMIT_WRITE);
-        openStore(directory, failAt(failure)).save("room-torn-prepare", buildLobby("room-torn-prepare"));
-        Files.write(directory.resolve("room-torn-prepare.wal"), new byte[]{1, 2, 3}, StandardOpenOption.APPEND);
+    void givenEmptyWalFile_whenLoaded_thenNoRoomLoadsAndTheFileIsRemoved() throws Exception {
+        Files.write(directory.resolve("room-empty.wal"), new byte[0]);
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
         assertTrue(loaded.isEmpty());
-        assertFalse(Files.exists(directory.resolve("room-torn-prepare.wal")));
+        assertFalse(Files.exists(directory.resolve("room-empty.wal")));
     }
 
     @Test
-    void givenUncommittedFileCannotBeRemoved_whenLoaded_thenOtherRoomsLoadAndTheFileIsNotQuarantined() {
-        AtomicReference<WalFaultPoint> writeFailure = new AtomicReference<>();
-        EncryptedWalStore writer = openStore(directory, failAt(writeFailure, "room-uncommitted"));
+    void givenUncommittedFileCannotBeRemoved_whenLoaded_thenOtherRoomsLoadAndTheFileIsNotQuarantined()
+            throws Exception {
+        EncryptedWalStore writer = openStore(directory);
         Room valid = buildLobby("room-valid");
         writer.save("room-valid", valid);
-        writeFailure.set(WalFaultPoint.BEFORE_COMMIT_WRITE);
-        writer.save("room-uncommitted", buildLobby("room-uncommitted"));
+        Files.write(directory.resolve("room-uncommitted.wal"), new byte[]{1, 2, 3});
         AtomicReference<WalFaultPoint> loadFailure = new AtomicReference<>(WalFaultPoint.BEFORE_DELETE);
         EncryptedWalStore recovering = openStore(directory, failAt(loadFailure, "room-uncommitted"));
 
@@ -369,7 +364,7 @@ class EncryptedWalStoreIT {
     @Test
     void givenFlippedSequenceByte_whenLoaded_thenTheFileIsQuarantined() throws Exception {
         byte[] wal = saveRoomAndReadFile("room-aad-tamper", 1);
-        int commitFrameStart = WalFile.findFrameStarts(wal).get(1);
+        int commitFrameStart = WalFile.findFrameStarts(wal).get(0);
         wal[commitFrameStart + WalFile.FRAME_HEADER_BYTES + Long.BYTES - 1] ^= 1;
 
         assertDamagedFileIsQuarantinedAndHealthyRoomsLoad("room-aad-tamper", wal);
@@ -396,7 +391,7 @@ class EncryptedWalStoreIT {
     void givenMissingTransactionFrames_whenLoaded_thenTheFileIsQuarantined() throws Exception {
         List<byte[]> frames = WalFile.splitIntoFrames(saveRoomAndReadFile("room-gapped", 3));
 
-        byte[] gapped = WalFile.concatenate(frames.get(0), frames.get(1), frames.get(4), frames.get(5));
+        byte[] gapped = WalFile.concatenate(frames.get(0), frames.get(2));
 
         assertDamagedFileIsQuarantinedAndHealthyRoomsLoad("room-gapped", gapped);
     }
@@ -405,18 +400,17 @@ class EncryptedWalStoreIT {
     void givenReorderedTransactions_whenLoaded_thenTheFileIsQuarantined() throws Exception {
         List<byte[]> frames = WalFile.splitIntoFrames(saveRoomAndReadFile("room-reordered", 3));
 
-        byte[] reordered = WalFile.concatenate(frames.get(2), frames.get(3), frames.get(0), frames.get(1));
+        byte[] reordered = WalFile.concatenate(frames.get(1), frames.get(0));
 
         assertDamagedFileIsQuarantinedAndHealthyRoomsLoad("room-reordered", reordered);
     }
 
     @Test
-    void givenCommitWithNoMatchingPrepareAndATornTail_whenLoaded_thenTheFileIsQuarantinedUntouched()
+    void givenUnknownRecordTypeAndATornTail_whenLoaded_thenTheFileIsQuarantinedUntouched()
             throws Exception {
         Path wal = directory.resolve("room-unpaired.wal");
         walFile.write(wal, "room-unpaired", List.of(
-                new WalFile.Record(1, UUID.randomUUID(), WalFile.PREPARE, new byte[0]),
-                new WalFile.Record(2, UUID.randomUUID(), WalFile.COMMIT, new byte[]{1})));
+                new WalFile.Record(1, UUID.randomUUID(), (byte) 1, new byte[0])));
         Files.write(wal, new byte[]{9, 9, 9}, StandardOpenOption.APPEND);
         byte[] before = Files.readAllBytes(wal);
 
@@ -479,7 +473,7 @@ class EncryptedWalStoreIT {
         EncryptionKeyring rotated = new EncryptionKeyring("current", Map.of(
                 "old", new SecretKeySpec(buildKeyBytes((byte) 4), "AES"),
                 "current", new SecretKeySpec(buildKeyBytes((byte) 5), "AES")));
-        EncryptedWalStore rotating = new EncryptedWalStore(buildProperties(directory, 2, 16_777_216L), rotated,
+        EncryptedWalStore rotating = new EncryptedWalStore(buildProperties(directory, 1, 16_777_216L), rotated,
                 WalFaultInjector.NONE);
         assertEquals(Map.of("room-rotate", room), rotating.loadAll());
 
@@ -492,7 +486,7 @@ class EncryptedWalStoreIT {
 
     @ParameterizedTest
     @EnumSource(value = WalFaultPoint.class,
-            names = {"BEFORE_PREPARE_WRITE", "BEFORE_COMMIT_WRITE", "BEFORE_FLUSH"})
+            names = {"BEFORE_COMMIT_WRITE", "BEFORE_FLUSH"})
     void givenWriteFailsAtAStep_whenSaved_thenNothingIsThrownAndTheRoomIsUnsaved(WalFaultPoint point) {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>();
         EncryptedWalStore store = openStore(directory, failAt(failure));
@@ -506,7 +500,7 @@ class EncryptedWalStoreIT {
 
     @ParameterizedTest
     @EnumSource(value = WalFaultPoint.class,
-            names = {"BEFORE_PREPARE_WRITE", "BEFORE_COMMIT_WRITE", "BEFORE_FLUSH"})
+            names = {"BEFORE_COMMIT_WRITE", "BEFORE_FLUSH"})
     void givenWriteFailureThatHeals_whenSavedAgain_thenTheLatestStateLoadsAndTheRoomIsNoLongerUnsaved(
             WalFaultPoint point) {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>();
@@ -538,7 +532,7 @@ class EncryptedWalStoreIT {
         store.save("room-fresh", buildLobby("room-fresh", "bob", "carol"));
 
         List<WalFile.Record> records = walFile.read(directory.resolve("room-fresh.wal"));
-        assertEquals(List.of(1L, 2L), records.stream().map(WalFile.Record::sequence).toList());
+        assertEquals(List.of(1L), records.stream().map(WalFile.Record::sequence).toList());
     }
 
     @Test
@@ -591,7 +585,7 @@ class EncryptedWalStoreIT {
     void givenManySaves_whenRecordThresholdIsReached_thenTheWalIsCompactedAndTheLatestStateLoads()
             throws Exception {
         EncryptionKeyring keys = buildKeyring("current", KEY_VALUE);
-        EncryptedWalStore store = new EncryptedWalStore(buildProperties(directory, 6, 16_777_216L), keys,
+        EncryptedWalStore store = new EncryptedWalStore(buildProperties(directory, 3, 16_777_216L), keys,
                 WalFaultInjector.NONE);
         Room room = buildLobby("room-compact");
         Path wal = directory.resolve("room-compact.wal");
@@ -602,7 +596,7 @@ class EncryptedWalStoreIT {
         store.save("room-compact", room);
 
         assertTrue(Files.size(wal) < beforeCompaction);
-        assertEquals(2, WalFile.findFrameStarts(Files.readAllBytes(wal)).size());
+        assertEquals(1, WalFile.findFrameStarts(Files.readAllBytes(wal)).size());
         assertEquals(Map.of("room-compact", room), openStore(directory).loadAll());
     }
 
@@ -616,13 +610,13 @@ class EncryptedWalStoreIT {
         store.save("room-bytes", room);
         store.save("room-bytes", room);
 
-        assertEquals(2, WalFile.findFrameStarts(Files.readAllBytes(directory.resolve("room-bytes.wal"))).size());
+        assertEquals(1, WalFile.findFrameStarts(Files.readAllBytes(directory.resolve("room-bytes.wal"))).size());
     }
 
     @Test
     void givenCompactionFails_whenSaved_thenTheRoomIsUnsavedButItsCommittedStateStillLoads() {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>(WalFaultPoint.BEFORE_COMPACTION_REPLACE);
-        EncryptedWalStore store = new EncryptedWalStore(buildProperties(directory, 2, 16_777_216L),
+        EncryptedWalStore store = new EncryptedWalStore(buildProperties(directory, 1, 16_777_216L),
                 buildKeyring("current", KEY_VALUE), failAt(failure));
         Room room = buildLobby("room-compact-fail", "bob");
 
@@ -735,7 +729,7 @@ class EncryptedWalStoreIT {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>();
         EncryptedWalStore store = openStore(directory, failAt(failure));
         store.save("room-tomb-fail", buildLobby("room-tomb-fail"));
-        failure.set(WalFaultPoint.BEFORE_PREPARE_WRITE);
+        failure.set(WalFaultPoint.BEFORE_COMMIT_WRITE);
 
         store.delete("room-tomb-fail");
 
@@ -748,7 +742,7 @@ class EncryptedWalStoreIT {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>();
         EncryptedWalStore store = openStore(directory, failAt(failure));
         store.save("room-tomb-fail", buildLobby("room-tomb-fail"));
-        failure.set(WalFaultPoint.BEFORE_PREPARE_WRITE);
+        failure.set(WalFaultPoint.BEFORE_COMMIT_WRITE);
         store.delete("room-tomb-fail");
         failure.set(null);
 
@@ -995,7 +989,7 @@ class EncryptedWalStoreIT {
 
     @Test
     void givenUnsavedRoomWithNoFile_whenQuarantined_thenNoFileIsCreatedAndItIsNoLongerUnsaved() throws Exception {
-        AtomicReference<WalFaultPoint> failure = new AtomicReference<>(WalFaultPoint.BEFORE_PREPARE_WRITE);
+        AtomicReference<WalFaultPoint> failure = new AtomicReference<>(WalFaultPoint.BEFORE_COMMIT_WRITE);
         EncryptedWalStore store = openStore(directory, failAt(failure));
         store.save("room-missing", buildLobby("room-missing"));
         assertEquals(Set.of("room-missing"), store.unsavedRoomIds());
@@ -1085,7 +1079,7 @@ class EncryptedWalStoreIT {
         writer.save(roomId, buildLobby(roomId, "bob"));
         Path wal = directory.resolve(roomId + ".wal");
         byte[] bytes = Files.readAllBytes(wal);
-        int secondCommitStart = WalFile.findFrameStarts(bytes).get(3);
+        int secondCommitStart = WalFile.findFrameStarts(bytes).get(1);
         Files.write(wal, Arrays.copyOf(bytes, secondCommitStart + keptBytes));
         return secondCommitStart;
     }
