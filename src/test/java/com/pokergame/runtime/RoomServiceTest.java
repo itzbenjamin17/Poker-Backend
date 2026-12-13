@@ -56,7 +56,7 @@ class RoomServiceTest {
     void givenValidSettings_whenCreating_thenHostIsTheOnlyMemberAndTheRoomIsSavedWithItsTimersRunning() {
         CreatedRoom created = requireOk(service.create(buildSettings("Friday Night"), "alice"));
 
-        Room saved = runtime.store().findSaved(created.roomId()).orElseThrow();
+        Room saved = runtime.disk().findSaved(created.roomId()).orElseThrow();
         assertThat(saved.host()).isEqualTo("alice");
         assertThat(saved.members())
                 .extracting(Member::name, Member::membershipId)
@@ -79,6 +79,18 @@ class RoomServiceTest {
         Result<CreatedRoom> result = service.create(buildSettings("FRIDAY night"), "bob");
 
         assertRejected(result, RejectionCode.ROOM_NAME_TAKEN);
+    }
+
+    @Test
+    void givenAnOpenRoom_whenCreatingOneWithTheSameName_thenNothingIsSavedOrSentForIt() {
+        runtime.createRoom(buildSettings("Friday Night"));
+        int writes = runtime.faults().getWriteCount();
+        int sends = runtime.publisher().getSent().size();
+
+        service.create(buildSettings("Friday Night"), "bob");
+
+        assertThat(runtime.faults().getWriteCount()).isEqualTo(writes);
+        assertThat(runtime.publisher().getSent()).hasSize(sends);
     }
 
     @Test
@@ -145,7 +157,7 @@ class RoomServiceTest {
         Joined joined = requireOk(service.join(alice.roomId(), "bob", hash -> false));
 
         assertThat(joined.membershipId()).isNotBlank().isNotEqualTo(alice.membershipId());
-        assertThat(runtime.store().findSaved(alice.roomId()).orElseThrow().members())
+        assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().members())
                 .extracting(Member::name, Member::membershipId)
                 .containsExactly(tuple("alice", alice.membershipId()), tuple("bob", joined.membershipId()));
         assertThat(runtime.timers().findRunningGrace(alice.roomId(), "bob").orElseThrow().at())
@@ -164,7 +176,7 @@ class RoomServiceTest {
 
         assertRejected(result, RejectionCode.WRONG_PASSWORD);
         assertThat(checkedHashes).containsExactly(PASSWORD_HASH);
-        assertThat(runtime.store().findSaved(alice.roomId()).orElseThrow().members()).hasSize(1);
+        assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().members()).hasSize(1);
     }
 
     @Test
@@ -212,7 +224,7 @@ class RoomServiceTest {
         Result<Joined> result = service.join(alice.roomId(), "bob", this::failIfChecked);
 
         assertRejected(result, RejectionCode.ROOM_EXPIRED);
-        assertThat(runtime.store().wasDeleted(alice.roomId())).isTrue();
+        assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
         assertThat(runtime.timers().getRunning(alice.roomId())).isEmpty();
         assertThat(service.findRoomId("Friday Night")).isEmpty();
         assertThat(service.findRoomId("Saturday")).contains(carol.roomId());
@@ -231,7 +243,7 @@ class RoomServiceTest {
         Result<Joined> result = service.join(alice.roomId(), "bob", hash -> false);
 
         assertThat(result).isInstanceOf(Result.Ok.class);
-        assertThat(runtime.store().findSaved(alice.roomId()).orElseThrow().members())
+        assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().members())
                 .extracting(Member::name)
                 .containsExactly("alice", "bob");
         assertThat(requireOk(service.readRoom(alice.roomId(), alice)).players()).hasSize(2);
@@ -314,7 +326,7 @@ class RoomServiceTest {
         runtime.advance(LOBBY_INACTIVITY);
 
         assertThat(service.checkMembership(alice.roomId(), alice)).isInstanceOf(Result.Ok.class);
-        assertThat(runtime.store().wasDeleted(alice.roomId())).isFalse();
+        assertThat(runtime.disk().wasDeleted(alice.roomId())).isFalse();
         assertThat(service.findRoomId("Friday Night")).contains(alice.roomId());
     }
 

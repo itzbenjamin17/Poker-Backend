@@ -11,9 +11,12 @@ public interface RoomTimers {
 
     /**
      * Starts, stops and replaces timers so that exactly {@code wanted} are running
-     * for the room.
+     * for the room. A failure is logged by the implementation and is never thrown.
      *
      * @param onFire run with the event when its timer goes off
      */
     void sync(String roomId, List<ScheduledEvent> wanted, Consumer<ScheduledEvent> onFire);
+
+    /** Stops every running timer of every room; called once, at shutdown. */
+    void cancelAll();
 }

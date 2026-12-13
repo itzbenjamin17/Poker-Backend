@@ -14,12 +14,14 @@ import static org.assertj.core.api.Assertions.tuple;
 import com.pokergame.room.ClosedReason;
 import com.pokergame.room.DomainEvent;
 import com.pokergame.room.LobbyPhase;
+import com.pokergame.room.PlayerAction;
 import com.pokergame.room.RejectionCode;
 import com.pokergame.room.Room;
 import com.pokergame.room.RoomCommand;
 import com.pokergame.room.ScheduledEvent;
 import com.pokergame.room.ScheduledEventType;
 import com.pokergame.runtime.RecordingRoomPublisher.Sent;
+import com.pokergame.runtime.RuntimeTestData.HeadsUp;
 import com.pokergame.runtime.RuntimeTestData.TestRuntime;
 import com.pokergame.views.PublicGameStateResponse;
 import java.util.List;
@@ -62,7 +64,7 @@ class RoomServiceSubmitTest {
                                                 tuple(
                                                                 "bob:" + alice.roomId() + ":" + bob.membershipId(),
                                                                 List.of("2S", "7H")));
-                assertThat(runtime.store().findSaved(alice.roomId()).orElseThrow().phase())
+                assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().phase())
                                 .isEqualTo(LobbyPhase.IN_GAME);
                 assertThat(runtime.timers().findRunning(alice.roomId(), ScheduledEventType.TURN_TIMEOUT)).isPresent();
         }
@@ -88,7 +90,7 @@ class RoomServiceSubmitTest {
         void givenAPlayerWhoIsNotTheHost_whenStartingTheGame_thenNotHostAndNothingIsSavedSentOrTimed() {
                 Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
                 Caller.Player bob = runtime.join(alice.roomId(), "bob");
-                Room before = runtime.store().findSaved(alice.roomId()).orElseThrow();
+                Room before = runtime.disk().findSaved(alice.roomId()).orElseThrow();
                 List<Sent> sent = runtime.publisher().getSent();
                 List<ScheduledEvent> running = runtime.timers().getRunning(alice.roomId());
 
@@ -96,7 +98,7 @@ class RoomServiceSubmitTest {
                                 new RoomCommand.StartGame("bob"));
 
                 assertRejected(result, RejectionCode.NOT_HOST);
-                assertThat(runtime.store().findSaved(alice.roomId())).contains(before);
+                assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
                 assertThat(runtime.publisher().getSent()).isEqualTo(sent);
                 assertThat(runtime.timers().getRunning(alice.roomId())).isEqualTo(running);
         }
@@ -108,12 +110,12 @@ class RoomServiceSubmitTest {
                                 .findRunning(alice.roomId(), ScheduledEventType.LOBBY_INACTIVITY)
                                 .orElseThrow();
                 runtime.join(alice.roomId(), "bob");
-                Room before = runtime.store().findSaved(alice.roomId()).orElseThrow();
+                Room before = runtime.disk().findSaved(alice.roomId()).orElseThrow();
                 runtime.publisher().clear();
 
                 runtime.timers().fire(alice.roomId(), firstDeadline);
 
-                assertThat(runtime.store().findSaved(alice.roomId())).contains(before);
+                assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
                 Broadcasts sent = runtime.publisher().getLastSent().broadcasts();
                 assertThat(sent.roomData()).isEmpty();
                 assertThat(sent.publicState()).isEmpty();
@@ -146,7 +148,7 @@ class RoomServiceSubmitTest {
                                 service.submit(alice.roomId(), alice, new RoomCommand.LeaveRoom("alice")));
 
                 assertThat(publicState).isEmpty();
-                assertThat(runtime.store().wasDeleted(alice.roomId())).isTrue();
+                assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
                 assertThat(runtime.timers().getRunning(alice.roomId())).isEmpty();
                 assertThat(service.findRoomId("Friday Night")).isEmpty();
                 Sent sent = runtime.publisher().getLastSent();
@@ -163,7 +165,7 @@ class RoomServiceSubmitTest {
 
                 runtime.timers().fire(alice.roomId(), ScheduledEventType.LOBBY_INACTIVITY);
 
-                assertThat(runtime.store().wasDeleted(alice.roomId())).isTrue();
+                assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
                 assertThat(runtime.publisher().getLastSent().broadcasts().roomData().orElseThrow().closedReason())
                                 .isEqualTo("INACTIVITY");
                 assertThat(service.findRoomId("Friday Night")).isEmpty();
@@ -195,7 +197,7 @@ class RoomServiceSubmitTest {
                                 new RoomCommand.LeaveRoom("bob"));
 
                 assertRejected(result, RejectionCode.MEMBERSHIP_ENDED);
-                assertThat(runtime.store().wasDeleted(alice.roomId())).isFalse();
+                assertThat(runtime.disk().wasDeleted(alice.roomId())).isFalse();
                 assertThat(service.findRoomId("Friday Night")).contains(alice.roomId());
         }
 
@@ -209,7 +211,7 @@ class RoomServiceSubmitTest {
                                 new RoomCommand.StartGame("alice"));
 
                 assertRejected(result, RejectionCode.ROOM_EXPIRED);
-                assertThat(runtime.store().wasDeleted(alice.roomId())).isTrue();
+                assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
                 assertThat(runtime.timers().getRunning(alice.roomId())).isEmpty();
         }
 
@@ -223,7 +225,7 @@ class RoomServiceSubmitTest {
                                 new RoomCommand.LeaveRoom("bob"));
 
                 assertRejected(result, RejectionCode.ROOM_EXPIRED);
-                assertThat(runtime.store().wasDeleted(alice.roomId())).isTrue();
+                assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
                 assertThat(runtime.publisher().getLastSent().events()).doesNotContain(
                                 new DomainEvent.MembershipEnded("bob", bob.membershipId()));
         }
@@ -245,7 +247,7 @@ class RoomServiceSubmitTest {
 
                 runtime.timers().fire(alice.roomId(), ScheduledEventType.GAME_INACTIVITY);
 
-                assertThat(runtime.store().findSaved(alice.roomId()).orElseThrow().phase())
+                assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().phase())
                                 .isEqualTo(LobbyPhase.FINISHED);
                 assertThat(service.findRoomId("Friday Night")).isEmpty();
                 assertThat(runtime.publisher().getLastSent().broadcasts().roomData().orElseThrow().gameFinished())
@@ -264,7 +266,7 @@ class RoomServiceSubmitTest {
 
                 runtime.timers().fire(alice.roomId(), ScheduledEventType.CLEANUP);
 
-                assertThat(runtime.store().wasDeleted(alice.roomId())).isTrue();
+                assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
                 assertThat(runtime.publisher().getLastSent().broadcasts().roomData()).isEmpty();
                 assertThat(runtime.publisher().getLastSent().events())
                                 .containsExactly(new DomainEvent.RoomClosed(Optional.empty()));
@@ -275,7 +277,7 @@ class RoomServiceSubmitTest {
         void givenTheCommandFailsBeforeTheNewStateIsKept_whenStartingTheGame_thenTheLobbyStaysLive() {
                 Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
                 runtime.join(alice.roomId(), "bob");
-                Room before = runtime.store().findSaved(alice.roomId()).orElseThrow();
+                Room before = runtime.disk().findSaved(alice.roomId()).orElseThrow();
                 int sends = runtime.publisher().getSent().size();
                 runtime.decks().failShuffles();
 
@@ -283,7 +285,7 @@ class RoomServiceSubmitTest {
                                 .isInstanceOf(IllegalStateException.class);
 
                 assertThat(requireOk(service.readRoom(alice.roomId(), alice)).gameStarted()).isFalse();
-                assertThat(runtime.store().findSaved(alice.roomId())).contains(before);
+                assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
                 assertThat(runtime.publisher().getSent()).hasSize(sends);
         }
 
@@ -294,5 +296,64 @@ class RoomServiceSubmitTest {
 
                 assertThatThrownBy(() -> service.submit(alice.roomId(), alice, new RoomCommand.LeaveRoom("bob")))
                                 .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        void givenConnectedPlayersInAGame_whenThePlayerToActCalls_thenOnlyTheGameViewsAreSent() {
+                HeadsUp players = runtime.startHeadsUp("Friday Night");
+                service.onSocketConnected(players.alice(), "alice-tab-1");
+                service.onSocketConnected(players.bob(), "bob-tab-1");
+                Caller.Player actor = runtime.findPlayerToAct(players);
+                runtime.publisher().clear();
+
+                requireOk(service.submit(actor.roomId(), actor,
+                                new RoomCommand.PlayerActed(actor.name(), PlayerAction.CALL, 0)));
+
+                Broadcasts sent = runtime.publisher().getLastSent().broadcasts();
+                assertThat(sent.roomData()).isEmpty();
+                assertThat(sent.publicState()).isPresent();
+                assertThat(sent.privateStates()).hasSize(2);
+        }
+
+        @Test
+        void givenAGameBeingPlayed_whenAnActionFailsTwice_thenTheHandStaysAsItWas() {
+                HeadsUp players = runtime.startHeadsUp("Friday Night");
+                service.onSocketConnected(players.alice(), "alice-tab-1");
+                service.onSocketConnected(players.bob(), "bob-tab-1");
+                Caller.Player actor = runtime.findPlayerToAct(players);
+                PublicGameStateResponse before = requireOk(service.readPublicState(actor.roomId(), actor));
+
+                failCallTwice(actor);
+
+                assertThat(requireOk(service.readPublicState(actor.roomId(), actor))).isEqualTo(before);
+        }
+
+        @Test
+        void givenAnActionThatFailedTwice_whenItIsSentAgain_thenItCountsOnceAndIsSaved() {
+                HeadsUp players = runtime.startHeadsUp("Friday Night");
+                service.onSocketConnected(players.alice(), "alice-tab-1");
+                service.onSocketConnected(players.bob(), "bob-tab-1");
+                Caller.Player actor = runtime.findPlayerToAct(players);
+                PublicGameStateResponse before = requireOk(service.readPublicState(actor.roomId(), actor));
+                failCallTwice(actor);
+
+                requireOk(service.submit(actor.roomId(), actor, buildCall(actor)));
+
+                PublicGameStateResponse after = requireOk(service.readPublicState(actor.roomId(), actor));
+                assertThat(after.stateRevision()).isEqualTo(before.stateRevision() + 1);
+                assertThat(runtime.disk().findSaved(actor.roomId()).orElseThrow().game().orElseThrow()
+                                .stateRevision()).isEqualTo(after.stateRevision());
+        }
+
+        private void failCallTwice(Caller.Player actor) {
+                for (int attempt = 0; attempt < 2; attempt++) {
+                        runtime.decks().failNextShuffle();
+                        assertThatThrownBy(() -> service.submit(actor.roomId(), actor, buildCall(actor)))
+                                        .isInstanceOf(IllegalStateException.class);
+                }
+        }
+
+        private static RoomCommand.PlayerActed buildCall(Caller.Player actor) {
+                return new RoomCommand.PlayerActed(actor.name(), PlayerAction.CALL, 0);
         }
 }

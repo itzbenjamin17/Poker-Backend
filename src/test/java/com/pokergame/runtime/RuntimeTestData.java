@@ -7,6 +7,7 @@ import com.pokergame.room.RoomCommand;
 import com.pokergame.room.RoomSettings;
 import com.pokergame.room.RoomTimings;
 import com.pokergame.testutil.MutableClock;
+import com.pokergame.views.PublicGameStateResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -58,27 +59,38 @@ final class RuntimeTestData {
 
     /** A runtime wired to fresh fakes, with the clock at {@link #START} and these timings. */
     static TestRuntime buildRuntime(RoomTimings timings) {
-        InMemoryRoomStore store = new InMemoryRoomStore();
+        return buildRuntime(new InMemoryRoomStore(), START, timings);
+    }
+
+    private static TestRuntime buildRuntime(InMemoryRoomStore disk, Instant now, RoomTimings timings) {
+        FailingRoomStore faults = new FailingRoomStore(disk);
         RecordingRoomPublisher publisher = new RecordingRoomPublisher();
         FakeRoomTimers timers = new FakeRoomTimers();
-        MutableClock clock = new MutableClock(START.toEpochMilli());
+        MutableClock clock = new MutableClock(now.toEpochMilli());
         StackedDeckSource decks = new StackedDeckSource();
-        RoomService service = new RoomService(new RoomLocks(), store, timers, publisher, clock, decks, timings);
-        return new TestRuntime(service, store, publisher, timers, clock, decks);
+        RoomService service = new RoomService(new RoomLocks(), faults, timers, publisher, clock, decks, timings);
+        return new TestRuntime(service, disk, faults, publisher, timers, clock, decks, timings);
     }
 
     /** The two players of a heads-up game. */
     record HeadsUp(Caller.Player alice, Caller.Player bob) {
     }
 
-    /** A runtime and the fakes behind it. */
+    /**
+     * A runtime and the fakes behind it.
+     *
+     * @param disk   what reached the disk
+     * @param faults the store the runtime writes to, in front of {@code disk}; it fails only when told to
+     */
     record TestRuntime(
             RoomService service,
-            InMemoryRoomStore store,
+            InMemoryRoomStore disk,
+            FailingRoomStore faults,
             RecordingRoomPublisher publisher,
             FakeRoomTimers timers,
             MutableClock clock,
-            StackedDeckSource decks) {
+            StackedDeckSource decks,
+            RoomTimings timings) {
 
         /** Creates a room hosted by alice and returns her as a caller. */
         Caller.Player createRoom(RoomSettings settings) {
@@ -112,6 +124,23 @@ final class RuntimeTestData {
         /** Moves the clock forward. */
         void advance(Duration duration) {
             clock.advanceByMillis(duration.toMillis());
+        }
+
+        /**
+         * A new server on the same disk after {@code downtime}, with fresh fakes and the same timings. It has not
+         * started yet: call {@link RoomService#start()}.
+         */
+        TestRuntime restartAfter(Duration downtime) {
+            return buildRuntime(disk, clock.instant().plus(downtime), timings);
+        }
+
+        /** Returns whichever of the two players is to act in the hand being played. */
+        Caller.Player findPlayerToAct(HeadsUp players) {
+            PublicGameStateResponse state = requireOk(service.readPublicState(players.alice().roomId(),
+                    players.alice()));
+            boolean aliceToAct = state.players().stream()
+                    .anyMatch(player -> player.name().equals("alice") && player.isCurrentPlayer());
+            return aliceToAct ? players.alice() : players.bob();
         }
     }
 }

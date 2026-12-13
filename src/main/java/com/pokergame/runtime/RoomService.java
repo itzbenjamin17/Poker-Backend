@@ -2,8 +2,11 @@ package com.pokergame.runtime;
 
 import static java.util.Objects.requireNonNull;
 
+import com.pokergame.persistence.RecoveryStatus;
 import com.pokergame.persistence.RoomStore;
 import com.pokergame.room.CreateRoom;
+import com.pokergame.room.DomainEvent;
+import com.pokergame.room.DomainEvent.MembershipEnded;
 import com.pokergame.room.DomainEvent.RoomClosed;
 import com.pokergame.room.Game;
 import com.pokergame.room.LobbyPhase;
@@ -14,6 +17,9 @@ import com.pokergame.room.Room;
 import com.pokergame.room.RoomCommand;
 import com.pokergame.room.RoomCommand.JoinRoom;
 import com.pokergame.room.RoomCommand.PlayerCommand;
+import com.pokergame.room.RoomCommand.PlayerDisconnected;
+import com.pokergame.room.RoomCommand.PlayerReconnected;
+import com.pokergame.room.RoomCommand.ServerRestarted;
 import com.pokergame.room.RoomCommand.TimerFired;
 import com.pokergame.room.RoomSettings;
 import com.pokergame.room.RoomTimings;
@@ -30,26 +36,35 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 /**
- * The one way into a room: every create, join, command and read takes the room
- * lock once (ADR-0007). A refused or
- * failed command leaves the old state live.
+ * The one way into a room: every create, join, command, read, socket change and
+ * timer takes the room lock once (ADR-0007), and a refused or failed command
+ * leaves the old state live. It brings the saved rooms back at startup and
+ * writes the unsaved ones at shutdown.
  */
 @Service
-public class RoomService {
+public class RoomService implements RecoveryStatus, SmartLifecycle {
     private static final Logger logger = LoggerFactory.getLogger(RoomService.class);
 
     // Built once: a game that does not exist, or whose review is over, is refused
     // the same way everywhere.
     private static final Outcome.Rejected NO_SUCH_GAME = new Outcome.Rejected(RejectionCode.GAME_NOT_FOUND,
             "Game not found");
+    // Starts after the web server (DEFAULT_PHASE - 2048), so the traffic gate answers 503 during recovery. Stops
+    // after the web server's graceful wait (DEFAULT_PHASE - 1024), so no REST request is still running when the
+    // shutdown flag is set, and before the web server (DEFAULT_PHASE - 2048) and Spring's WebSocket handler
+    // (phase 0) close the sessions, so their disconnects are ignored.
+    private static final int LIFECYCLE_PHASE = SmartLifecycle.DEFAULT_PHASE - 1536;
 
     private final RoomLocks roomLocks;
     private final RoomStore store;
@@ -63,6 +78,10 @@ public class RoomService {
     // Lower-cased room name to room id. Never held while waiting for a room lock
     // (ADR-0007 rule 6).
     private final Map<String, String> roomNames = new ConcurrentHashMap<>();
+    private final Connections connections = new Connections();
+    private volatile boolean recoveryFinished;
+    private volatile boolean shuttingDown;
+    private volatile boolean running;
 
     RoomService(RoomLocks roomLocks, RoomStore store, RoomTimers roomTimers, RoomPublisher publisher,
             Clock clock, DeckSource decks, RoomTimings timings) {
@@ -84,6 +103,7 @@ public class RoomService {
      * @return the new room id and the host's membership id, or
      *         {@code ROOM_NAME_TAKEN} or
      *         {@code INVALID_ROOM_SETTINGS}
+     * @throws IllegalStateException once shutdown has begun
      */
     public Result<CreatedRoom> create(RoomSettings settings, String hostName) {
         requireNonNull(settings, "settings must not be null");
@@ -93,6 +113,9 @@ public class RoomService {
         String key = toNameKey(settings.roomName());
         try (RoomLease _ = roomLocks.acquire(roomId);
                 MdcScope _ = MdcUtils.setContext(roomId, hostName, null)) {
+            if (shuttingDown) {
+                throw new IllegalStateException("The server is shutting down.");
+            }
             if (roomNames.putIfAbsent(key, roomId) != null) {
                 logger.info("Room creation refused: the name is taken");
                 return new Result.Refused<>(RejectionCode.ROOM_NAME_TAKEN, "Room name '" + settings.roomName()
@@ -133,6 +156,7 @@ public class RoomService {
      *                        room's hash; it may not be
      *                        called at all
      * @return the player's new membership id, or the refusal
+     * @throws IllegalStateException once shutdown has begun
      */
     public Result<Joined> join(String roomId, String playerName, Predicate<String> passwordMatches) {
         requireNonNull(roomId, "roomId must not be null");
@@ -140,6 +164,9 @@ public class RoomService {
         requireNonNull(passwordMatches, "passwordMatches must not be null");
         String membershipId = generateId();
         try (RoomLease _ = roomLocks.acquire(roomId)) {
+            if (shuttingDown) {
+                throw new IllegalStateException("The server is shutting down.");
+            }
             Instant now = clock.instant();
             Optional<Outcome.Rejected> refusal = checkHasAccess(roomId, new Caller.Anonymous(), now);
             if (refusal.isPresent()) {
@@ -165,6 +192,7 @@ public class RoomService {
      * @return the public game state after the command, empty when the room has no
      *         game or closed, or the refusal
      * @throws IllegalArgumentException if the command names another player
+     * @throws IllegalStateException once shutdown has begun
      */
     public Result<Optional<PublicGameStateResponse>> submit(String roomId, Caller.Player caller,
             PlayerCommand command) {
@@ -175,6 +203,9 @@ public class RoomService {
             throw new IllegalArgumentException("A player can only send commands for themselves.");
         }
         try (RoomLease _ = roomLocks.acquire(roomId)) {
+            if (shuttingDown) {
+                throw new IllegalStateException("The server is shutting down.");
+            }
             Instant now = clock.instant();
             Optional<Outcome.Rejected> refusal = checkHasAccess(roomId, caller, now);
             if (refusal.isPresent()) {
@@ -288,15 +319,224 @@ public class RoomService {
         requireNonNull(roomId, "roomId must not be null");
         requireNonNull(caller, "caller must not be null");
         try (RoomLease _ = roomLocks.acquire(roomId)) {
-            Room room = rooms.get(roomId);
-            if (room == null) {
-                return new Result.Refused<>(RejectionCode.ROOM_NOT_FOUND, "Room not found");
-            }
-            Optional<Outcome.Rejected> refusal = caller.findMembershipRefusal(room);
+            Optional<Outcome.Rejected> refusal = findRoomOrMembershipRefusal(roomId, caller);
             if (refusal.isPresent()) {
                 return Result.refuse(refusal.get());
             }
             return new Result.Ok<>(null);
+        }
+    }
+
+    /**
+     * Counts a WebSocket session the caller opened; only the membership's first
+     * open session runs {@code PlayerReconnected}, which also stops the grace
+     * started at join. Ignored once shutdown has begun.
+     *
+     * @return {@code Ok} with no value, {@code MEMBERSHIP_ENDED}, or
+     *         {@code ROOM_NOT_FOUND}; after a refusal or a throw the session is
+     *         not counted
+     */
+    public Result<Void> onSocketConnected(Caller.Player caller, String sessionId) {
+        requireNonNull(caller, "caller must not be null");
+        requireNonNull(sessionId, "sessionId must not be null");
+        String roomId = caller.roomId();
+        try (RoomLease _ = roomLocks.acquire(roomId)) {
+            if (shuttingDown) {
+                return new Result.Ok<>(null);
+            }
+            Optional<Outcome.Rejected> refusal = findRoomOrMembershipRefusal(roomId, caller);
+            if (refusal.isPresent()) {
+                return Result.refuse(refusal.get());
+            }
+            if (!connections.hasAnySession(caller)) {
+                Result<Broadcasts> reconnected = runCommand(roomId, rooms.get(roomId),
+                        new PlayerReconnected(caller.name()), clock.instant());
+                if (reconnected instanceof Result.Refused<Broadcasts> refused) {
+                    return refused.retyped();
+                }
+            }
+            // Counted only once the room accepted the reconnect, so a failure leaves the grace running.
+            connections.addSession(caller, sessionId);
+            return new Result.Ok<>(null);
+        }
+    }
+
+    /**
+     * Stops counting a WebSocket session the caller closed; only the membership's
+     * last counted session closing runs {@code PlayerDisconnected}, which starts
+     * the grace. Ignored for a session not counted, a membership that ended, a
+     * room that closed, or once shutdown has begun.
+     */
+    public void onSocketDisconnected(Caller.Player caller, String sessionId) {
+        requireNonNull(caller, "caller must not be null");
+        requireNonNull(sessionId, "sessionId must not be null");
+        String roomId = caller.roomId();
+        try (RoomLease _ = roomLocks.acquire(roomId)) {
+            if (shuttingDown) {
+                return;
+            }
+            if (findRoomOrMembershipRefusal(roomId, caller).isPresent()) {
+                return;
+            }
+            if (!connections.hasSession(caller, sessionId)) {
+                return;
+            }
+            // The tab is gone whatever the room says, so it stops counting first.
+            connections.removeSession(caller, sessionId);
+            if (connections.hasAnySession(caller)) {
+                return;
+            }
+            runCommand(roomId, rooms.get(roomId), new PlayerDisconnected(caller.name()), clock.instant());
+        }
+    }
+
+    /**
+     * Brings back every saved room (startup steps 2 and 3), quarantining any that
+     * throws or is refused on {@code ServerRestarted}, then reports recovery
+     * finished.
+     *
+     * @throws com.pokergame.persistence.PersistenceException if the saved rooms
+     *                                                        cannot be loaded,
+     *                                                        which stops startup
+     */
+    @Override
+    public void start() {
+        Map<String, Room> loaded = store.loadAll();
+        int quarantined = 0;
+        for (Room room : loaded.values()) {
+            if (!restartRoom(room)) {
+                quarantined++;
+            }
+        }
+        // Named after the restarts, so a name goes to the first loaded room still open, even if a room before it
+        // was quarantined, closed or abandoned on restart. Under the lock, because an overdue timer started by a
+        // restart may close the room at any time.
+        for (String roomId : loaded.keySet()) {
+            try (RoomLease _ = roomLocks.acquire(roomId);
+                    MdcScope _ = MdcUtils.setContext(roomId, null, null)) {
+                reserveRestartedName(roomId);
+            }
+        }
+        recoveryFinished = true;
+        running = true;
+        logger.info("Recovery finished: {} rooms loaded, {} quarantined", loaded.size(), quarantined);
+    }
+
+    /**
+     * Sets the shutdown flag, after which creates, joins and commands throw and
+     * socket changes and timer firings are ignored, then stops every timer and
+     * writes each unsaved room one last time under its room lock.
+     */
+    @Override
+    public void stop() {
+        shuttingDown = true;
+        // A change already running checked the flag before it was set: wait for it, so it cannot start a timer or
+        // fail a save after the steps below.
+        for (String roomId : rooms.keySet()) {
+            try (RoomLease _ = roomLocks.acquire(roomId)) {
+                logger.trace("Waited for any change already running");
+            }
+        }
+        roomTimers.cancelAll();
+        int written = catchUpStore();
+        running = false;
+        logger.info("Runtime stopped; {} unsaved rooms written again", written);
+    }
+
+    /**
+     * Saves or deletes again each room whose last save or delete failed, once
+     * recovery has finished. Spring runs it every
+     * {@code poker.persistence.retry-interval-ms}.
+     */
+    @Scheduled(fixedDelayString = "${poker.persistence.retry-interval-ms:5000}",
+            initialDelayString = "${poker.persistence.retry-interval-ms:5000}")
+    public void retryUnsavedRooms() {
+        if (!recoveryFinished) {
+            return;
+        }
+        catchUpStore();
+    }
+
+    // Refuses a missing room or a membership that ended, and changes nothing.
+    // Call under the room lock.
+    private Optional<Outcome.Rejected> findRoomOrMembershipRefusal(String roomId, Caller.Player caller) {
+        Room room = rooms.get(roomId);
+        if (room == null) {
+            return Optional.of(new Outcome.Rejected(RejectionCode.ROOM_NOT_FOUND, "Room not found"));
+        }
+        return caller.findMembershipRefusal(room);
+    }
+
+    // Makes one loaded room live and runs ServerRestarted for it with no caller
+    // check. Returns false when the room could not restart and was quarantined.
+    private boolean restartRoom(Room room) {
+        String roomId = room.roomId();
+        try (RoomLease _ = roomLocks.acquire(roomId);
+                MdcScope _ = MdcUtils.setContext(roomId, null, null)) {
+            rooms.put(roomId, room);
+            try {
+                Result<Broadcasts> restarted = runCommand(roomId, room, new ServerRestarted(), clock.instant());
+                if (restarted instanceof Result.Refused<Broadcasts> refused) {
+                    logger.error("The room refused to restart ({}); quarantining it", refused.code());
+                    quarantineRoom(room, "Refused to restart: " + refused.code());
+                    return false;
+                }
+                return true;
+            } catch (RuntimeException e) {
+                logger.error("The room failed to restart; quarantining it", e);
+                quarantineRoom(room, "Failed to restart: " + e);
+                return false;
+            }
+        }
+    }
+
+    // Gives the restarted room its name unless it is gone, finished, or another
+    // room loaded before it has the name. Call under the room lock.
+    private void reserveRestartedName(String roomId) {
+        Room room = rooms.get(roomId);
+        if (room == null || room.phase() == LobbyPhase.FINISHED) {
+            return;
+        }
+        String holder = roomNames.putIfAbsent(toNameKey(room), roomId);
+        if (holder != null) {
+            logger.warn("Room {} has the same name as room {}, loaded before it, which keeps the name", roomId,
+                    holder);
+        }
+    }
+
+    // A restart that threw after its timers were synced must not leave them running.
+    private void quarantineRoom(Room room, String reason) {
+        rooms.remove(room.roomId());
+        releaseName(room);
+        try {
+            roomTimers.sync(room.roomId(), List.of(), _ -> {
+            });
+            store.quarantine(room.roomId(), reason);
+        } catch (RuntimeException e) {
+            logger.error("Quarantining the room failed; it is no longer live", e);
+        }
+    }
+
+    // Saves or deletes each unsaved room under its lock. Returns how many it wrote.
+    private int catchUpStore() {
+        Set<String> unsaved = store.unsavedRoomIds();
+        for (String roomId : unsaved) {
+            try (RoomLease _ = roomLocks.acquire(roomId);
+                    MdcScope _ = MdcUtils.setContext(roomId, null, null)) {
+                writeLatestState(roomId);
+            }
+        }
+        return unsaved.size();
+    }
+
+    // Saves the room's live state, or deletes it when it is no longer live. Call
+    // under the room lock.
+    private void writeLatestState(String roomId) {
+        Room room = rooms.get(roomId);
+        if (room == null) {
+            store.delete(roomId);
+        } else {
+            store.save(roomId, room);
         }
     }
 
@@ -315,7 +555,10 @@ public class RoomService {
             return notMember;
         }
         if (room.lobbyExpired(now)) {
-            commitChange(roomId, room, room.closeExpiredLobby(), now);
+            // During shutdown the lobby stays saved as it is; ServerRestarted closes it at the next startup.
+            if (!shuttingDown) {
+                commitChange(roomId, room, room.closeExpiredLobby(), now);
+            }
             return Optional.of(new Outcome.Rejected(RejectionCode.ROOM_EXPIRED, "Room has expired due to inactivity."));
         }
         return Optional.empty();
@@ -342,6 +585,9 @@ public class RoomService {
         try (RoomLease _ = roomLocks.acquire(roomId);
                 MdcScope _ = MdcUtils.setContext(roomId, null, null)) {
             try {
+                if (shuttingDown) {
+                    return;
+                }
                 Room room = rooms.get(roomId);
                 if (room == null) {
                     return; // the room closed while this timer waited for the lock
@@ -354,7 +600,7 @@ public class RoomService {
         }
     }
 
-    // Every change goes through here: commands, create (before = null) and, later,
+    // Every change goes through here: commands, create (before = null) and
     // startup. The views are built
     // first, so a failure there keeps `before` live. Returns the views that were
     // sent.
@@ -366,6 +612,7 @@ public class RoomService {
             broadcasts = buildClosingView(next, closed.get(), now);
             rooms.remove(roomId);
             releaseName(next);
+            connections.forgetRoom(roomId);
             store.delete(roomId);
             logger.info("Room closed ({})", closed.get().reason().map(Enum::name).orElse("review over"));
         } else {
@@ -376,6 +623,7 @@ public class RoomService {
             if (justFinished) {
                 releaseName(next);
             }
+            forgetEndedMemberships(roomId, applied.events());
             store.save(roomId, next);
         }
         // A closed room wants no timers, so this stops them all.
@@ -386,6 +634,14 @@ public class RoomService {
             logger.error("Sending the room's messages failed; the new state stays", e);
         }
         return broadcasts;
+    }
+
+    private void forgetEndedMemberships(String roomId, List<DomainEvent> events) {
+        for (DomainEvent event : events) {
+            if (event instanceof MembershipEnded ended) {
+                connections.forgetMembership(roomId, ended.playerName(), ended.membershipId());
+            }
+        }
     }
 
     // The public state after a command. It reuses the view built for the broadcast;
@@ -449,7 +705,11 @@ public class RoomService {
     // Removes the name only if it still points at this room, so a new room that
     // reused it keeps it.
     private void releaseName(Room room) {
-        roomNames.remove(toNameKey(room.config().settings().roomName()), room.roomId());
+        roomNames.remove(toNameKey(room), room.roomId());
+    }
+
+    private static String toNameKey(Room room) {
+        return toNameKey(room.config().settings().roomName());
     }
 
     private static String toNameKey(String roomName) {
@@ -458,5 +718,20 @@ public class RoomService {
 
     private static String generateId() {
         return UUID.randomUUID().toString();
+    }
+
+    @Override
+    public boolean isRecoveryFinished() {
+        return recoveryFinished;
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public int getPhase() {
+        return LIFECYCLE_PHASE;
     }
 }

@@ -8,12 +8,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 
-/** A {@link RoomStore} that keeps the last saved state of each room in memory and remembers deletes. */
+/**
+ * A {@link RoomStore} that keeps the last saved state of each room in memory, remembers deletes and quarantines, and
+ * loads rooms in room id order, as the real store loads them in file name order.
+ */
 final class InMemoryRoomStore implements RoomStore {
 
     private final Map<String, Room> saved = new HashMap<>();
     private final List<String> deletes = new ArrayList<>();
+    private final List<String> quarantines = new ArrayList<>();
 
     @Override
     public synchronized void save(String roomId, Room room) {
@@ -22,7 +27,7 @@ final class InMemoryRoomStore implements RoomStore {
 
     @Override
     public synchronized Map<String, Room> loadAll() {
-        return Map.copyOf(saved);
+        return new TreeMap<>(saved);
     }
 
     @Override
@@ -34,6 +39,7 @@ final class InMemoryRoomStore implements RoomStore {
     @Override
     public synchronized void quarantine(String roomId, String reason) {
         saved.remove(roomId);
+        quarantines.add(roomId);
     }
 
     @Override
@@ -49,5 +55,10 @@ final class InMemoryRoomStore implements RoomStore {
     /** Whether the room was deleted. */
     synchronized boolean wasDeleted(String roomId) {
         return deletes.contains(roomId);
+    }
+
+    /** Whether the room was quarantined. */
+    synchronized boolean wasQuarantined(String roomId) {
+        return quarantines.contains(roomId);
     }
 }

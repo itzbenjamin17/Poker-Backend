@@ -11,16 +11,18 @@ import java.util.List;
 
 /**
  * A {@link DeckSource} that hands out the decks it was given, in order, then a deck in a fixed order. It can also
- * be told to fail.
+ * be told to fail, every time or once.
  */
 final class StackedDeckSource implements DeckSource {
 
     private final Deque<Deck> stacked = new ArrayDeque<>();
-    private boolean failing;
+    private boolean broken;
+    private boolean oneFailureLeft;
 
     @Override
     public synchronized Deck shuffle() {
-        if (failing) {
+        if (broken || oneFailureLeft) {
+            oneFailureLeft = false;
             throw new IllegalStateException("No randomness left.");
         }
         return stacked.isEmpty() ? buildDeck("") : stacked.removeFirst();
@@ -33,7 +35,12 @@ final class StackedDeckSource implements DeckSource {
 
     /** Makes every later shuffle throw. */
     synchronized void failShuffles() {
-        failing = true;
+        broken = true;
+    }
+
+    /** Makes only the next shuffle throw. */
+    synchronized void failNextShuffle() {
+        oneFailureLeft = true;
     }
 
     /**

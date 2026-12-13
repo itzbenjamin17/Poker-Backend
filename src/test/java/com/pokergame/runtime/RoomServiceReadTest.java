@@ -49,7 +49,7 @@ class RoomServiceReadTest {
         Result<RoomDataResponse> result = service.readRoom(alice.roomId(), stale);
 
         assertRejected(result, RejectionCode.MEMBERSHIP_ENDED);
-        assertThat(runtime.store().wasDeleted(alice.roomId())).isFalse();
+        assertThat(runtime.disk().wasDeleted(alice.roomId())).isFalse();
     }
 
     @Test
@@ -60,7 +60,7 @@ class RoomServiceReadTest {
         Result<RoomDataResponse> result = service.readRoom(alice.roomId(), alice);
 
         assertRejected(result, RejectionCode.ROOM_EXPIRED);
-        assertThat(runtime.store().wasDeleted(alice.roomId())).isTrue();
+        assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
         assertThat(runtime.timers().getRunning(alice.roomId())).isEmpty();
     }
 
