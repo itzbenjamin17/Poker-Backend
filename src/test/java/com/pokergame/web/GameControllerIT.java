@@ -104,6 +104,22 @@ class GameControllerIT extends AbstractControllerSliceIT {
     }
 
     @Test
+    @DisplayName("GET /api/game/{gameId}/review - A playerName query naming someone else is ignored")
+    void getGameReview_SpoofedQueryPlayerName_UsesAuthenticatedPrincipal() throws Exception {
+        String roomName = uniqueName("Review");
+        TokenResponse host = createRoom(roomName, HOST);
+        TokenResponse player = joinRoom(roomName, PLAYER);
+        sendStartGame(host.roomId(), host).andExpect(status().isNoContent());
+        sendLeave(host.roomId(), player).andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/game/{gameId}/review", host.roomId())
+                        .queryParam("playerName", PLAYER)
+                        .header("Authorization", bearer(host)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.gameEnd.winner").value(HOST));
+    }
+
+    @Test
     void givenCallerWithNoOpenWebSocket_whenClaimingTheWin_thenCannotClaimWinRightNow() throws Exception {
         TokenResponse host = startGame(uniqueName("Claim"));
 

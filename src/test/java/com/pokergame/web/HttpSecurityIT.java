@@ -3,7 +3,11 @@ package com.pokergame.web;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -524,6 +528,40 @@ class HttpSecurityIT {
             assertThat(blocked.headers().getFirst(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)).isNull();
             assertProblem(send(HttpMethod.POST, "/api/room/join", headers -> { },
                     new JoinRoomRequest(roomName, "Prober", null)), HttpStatus.NOT_FOUND, "Room not found");
+        }
+
+        @Test
+        @DisplayName("WebSocket handshake from an allowed origin is upgraded")
+        void allowedOriginHandshakeIsUpgraded() throws IOException {
+            assertThat(sendWebSocketHandshake(ALLOWED_ORIGIN)).isEqualTo(101);
+        }
+
+        @Test
+        @DisplayName("WebSocket handshake from a disallowed origin is rejected with 403")
+        void disallowedOriginHandshakeRejected() throws IOException {
+            assertThat(sendWebSocketHandshake(DISALLOWED_ORIGIN)).isEqualTo(403);
+        }
+
+        // The JDK clients refuse to set Upgrade and Connection, so the handshake is written by hand.
+        private int sendWebSocketHandshake(String origin) throws IOException {
+            try (Socket socket = new Socket("localhost", port);
+                    BufferedReader response = new BufferedReader(
+                            new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))) {
+                socket.setSoTimeout(5_000);
+                String request = "GET /ws HTTP/1.1\r\n"
+                        + "Host: localhost:" + port + "\r\n"
+                        + "Upgrade: websocket\r\n"
+                        + "Connection: Upgrade\r\n"
+                        + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                        + "Sec-WebSocket-Version: 13\r\n"
+                        + "Origin: " + origin + "\r\n"
+                        + "\r\n";
+                socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+                socket.getOutputStream().flush();
+                String statusLine = response.readLine();
+                assertThat(statusLine).as("handshake status line").isNotBlank();
+                return Integer.parseInt(statusLine.split(" ")[1]);
+            }
         }
     }
 
