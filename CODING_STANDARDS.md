@@ -91,6 +91,6 @@ If a test needs any of these, fix the module shape rather than the test:
 ## Design Invariants
 
 Check every diff against [docs/ai/PROJECT.md](docs/ai/PROJECT.md):
-- **Room-lock rule:** §Room, Runtime, And Concurrency Model in [docs/ai/PROJECT.md](docs/ai/PROJECT.md#room-runtime-and-concurrency-model): only `RoomService` takes the room lock, once per call.
-- **Package boundary:** §Code Map: every import points one way (`room` imports nothing from the project; `views` and `persistence` import only `room`; `web` holds no `Room`).
+- **Room-lock rule:** the [Room, Runtime, And Concurrency Model](docs/ai/PROJECT.md#room-runtime-and-concurrency-model) section: only `RoomService` takes the room lock, once per call.
+- **Package boundary:** the [Code Map](docs/ai/PROJECT.md#code-map) section: every import points one way (`room` imports nothing from the project; `views` and `persistence` import only `room`; `web` holds no `Room`).
 - **Immutable state:** `room` records are never changed in place; a rule returns a new record. Keep `room` free of Spring, Jackson annotations, logging, locks, `Clock`, randomness and I/O.
