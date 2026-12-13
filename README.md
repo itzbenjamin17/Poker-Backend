@@ -55,7 +55,7 @@ java -jar target/Poker-0.0.1-SNAPSHOT.jar
 | Technology | Version | Purpose |
 | --- | --- | --- |
 | **Java** | 25 | Language runtime and modern language features |
-| **Spring Boot** | 4.0.9 | Web, Security, WebSocket/STOMP, Validation, Actuator, AspectJ |
+| **Spring Boot** | 4.0.9 | Web, Security, WebSocket/STOMP, Validation, Actuator |
 | **JJWT** | 0.13.0 | Stateless JWT creation and verification |
 | **Bucket4j** | 8.10.1 | REST and STOMP rate limiting |
 | **spring-dotenv** | 5.1.0 | Local `.env` configuration loading |
@@ -63,13 +63,14 @@ java -jar target/Poker-0.0.1-SNAPSHOT.jar
 
 ## 🏗️ Architecture
 
-The engine follows a **Layered Architecture** with explicit concurrency and durability boundaries:
+The engine is a few deep modules under `com.pokergame`, with every import pointing one way ([ADR-0008](docs/adr/0008-explicit-room-runtime-with-immutable-room-state.md)):
 
-- **Controller Layer (`controller/`, `advice/`):** REST and STOMP endpoints for lobby and game interaction, acquiring per-room lock leases before membership validation, paired with centralized RFC 9457 `ProblemDetail` (`application/problem+json`) REST exception advice (`ControllerExceptionHandler`) and STOMP error handling (`WebSocketExceptionHandler`).
-- **Service Layer (`service/`):** Orchestrates room registries (`RoomService`), active game lifecycles and package-private lifecycle collaborators (`GameLifecycleService`, `GameReadinessCoordinator`, `HandProgressionService`, `PlayerDepartureHandler`, `GameCompletionHandler`, `GameTaskScheduler`, `GameTimerRegistry`, `LobbyInactivityScheduler`), betting validation (`PlayerActionService`), and post-save projections (`GameStateService`).
-- **Model Layer (`model/`):** Pure domain aggregate (`Game`, `Room`, `Player`, `Deck`) supported by `HandEvaluator` (7-card hand evaluation), package-private domain collaborators (`BettingRound`, `TableSeating`, `PotCalculator`, `ShowdownResolver`, `GameScheduling`, `ReadyGate`), and `GameRestoreBuilder`.
-- **Persistence & Concurrency (`persistence/`, `util/`):** `RoomCoordinator` single-boundary per-room concurrency lock, `@DurableMutation` Spring AOP aspect with in-memory aggregate rollback on mutation failure, strictly parsed immutable state-image snapshots (`RoomSnapshot`), per-room AES-256-GCM write-ahead logs (WAL), startup `PersistenceRecovery`, and an HTTP `503` recovery traffic gate (`RecoveryTrafficGate`) that blocks non-health requests until restoration completes.
-- **Security Layer (`security/`, `config/`):** Stateless JWT filters, STOMP CONNECT and SEND authorization interceptors, rate limiters, and payload size guards.
+- **Rules (`room`):** One immutable `Room` aggregate (config, members, host, the `Game`, and the timers it wants) holding every poker and lobby rule. `Room.handle(command, now, deck, timings)` returns a new `Room` with its domain events, or a refusal. No Spring, I/O, locks, clock or randomness: the time and a shuffled deck are passed in. `HandEvaluator`, `PotCalculator` and `ShowdownResolver` do the poker maths.
+- **Runtime (`runtime`):** `RoomService` is the only way to change or read a room. It takes the room lock once per call, runs the command, and only if the room accepted it makes the new room live, saves it, brings its timers in step and sends the views that changed. It also tracks WebSocket tabs per membership, retries failed saves, and runs startup recovery and graceful shutdown.
+- **Timers (`timers`):** `TimerRegistry` starts and stops virtual-thread timers so the running ones match the room's scheduled events; a firing timer becomes a command to the room.
+- **Views (`views`):** Pure functions from a room and the current time to the room, public and private DTOs the frontend reads.
+- **Persistence (`persistence`):** `RoomStore` and its encrypted per-room write-ahead log (AES-256-GCM), saving `Room` records directly as JSON, with quarantine, compaction, deletion tombstones and the startup health check.
+- **Web (`web`, `web.socket`):** REST controllers and STOMP handlers, stateless JWT filters, the STOMP authorization, rate-limit and subscribe-receipt interceptors, payload caps, CORS, the `503` recovery traffic gate, and RFC 9457 `ProblemDetail` (`application/problem+json`) error mapping.
 
 ## ✨ Key Features
 
@@ -77,9 +78,9 @@ The engine follows a **Layered Architecture** with explicit concurrency and dura
 - **Advanced Pot Management:** Support for main and side pots, split pots, odd-chip distribution, and uncalled bet refunds while preserving strict chip conservation.
 - **Heads-up & Multiplayer (2–10 Players):** Dynamic dealer button, heads-up blind rules, and clockwise seat progression for 2 to 10 players.
 - **Resilient Connections & Win Claiming:** Configurable reconnect grace window (2 minutes by default) allowing dropped players to resume their seats, plus `claim-win` support when all opponents remain disconnected.
-- **Ready Gate & Post-Game Review:** Shared inter-hand countdown with player `ready`/`unready` controls, plus a frozen terminal game review (`GET /api/game/{gameId}/review`) retained after game completion.
-- **Encrypted Restart Recovery:** Per-room AES-256-GCM WALs preserve lobbies, active hands, deck order, hole cards, chips, and scheduled deadlines across a single-server restart without replaying randomness (disabled by default in `.env.example` for local development). Runtime storage failures degrade gracefully to `MEMORY_ONLY` mode while keeping active gameplay online and retrying saves in the background.
-- **Production Observability & Correlation:** SLF4J + Logback with MDC correlation (`roomId`, `playerName`, `sessionId`), async task context propagation, rolling file persistence (14-day retention, 500MB cap), and custom Actuator health indicators.
+- **Ready Gate & Post-Game Review:** Shared inter-hand countdown with player `ready`/`unready` controls, plus a finished-game review (`GET /api/game/{gameId}/review`) retained after game completion.
+- **Encrypted Restart Recovery:** Per-room AES-256-GCM WALs preserve lobbies, active hands, deck order, hole cards, chips, and scheduled deadlines across a single-server restart without replaying randomness (disabled by default in `.env.example` for local development). If saving fails at run time, play continues in memory and the server retries the save in the background.
+- **Production Observability & Correlation:** SLF4J + Logback with MDC correlation (`roomId`, `playerName`, `sessionId`), rolling file persistence (14-day retention, 500MB cap), and a custom Actuator persistence health indicator.
 
 ## 🛡️ Security & Hardening
 
@@ -87,8 +88,8 @@ The engine follows a **Layered Architecture** with explicit concurrency and dura
 - **STOMP Destination Authorization:** `WebSocketAuthInterceptor` enforces `/app/` destination prefix whitelisting, room-targeted SEND/SUBSCRIBE authorization, and active membership checks on every frame.
 - **Private User Queues:** Hole cards and player-specific errors are routed exclusively via Spring user destinations (`/user/queue/private` bound to `playerName:roomId:membershipId`), preventing topic eavesdropping.
 - **Rate Limiting:** Bucket4j limits room create/join to 20 requests per minute per client IP and endpoint, wrong join passwords to 10 per 5 minutes per client IP and room, and STOMP gameplay messages to 5 per second per player. REST 429 responses state the real wait and send `Retry-After`.
-- **Lifecycle & Concurrency Enforcement:** Per-room lock leases serialize room/game mutations across REST requests, STOMP frames, and scheduled tasks, preventing late joins, duplicate starts, or stale timer callbacks.
-- **Input & Payload Hardening:** Request bodies are validated and sanitized against control/format characters and HTML tags; oversized payloads (10KB limit), malformed JSON, and BCrypt-truncating passwords (>72 UTF-8 bytes) are rejected early.
+- **Lifecycle & Concurrency Enforcement:** One lock per room puts REST requests, STOMP frames, socket events and timers for that room in a single line, and versioned timers make a stale timer change nothing, preventing late joins, duplicate starts, or stale timer callbacks.
+- **Input & Payload Hardening:** Request bodies are validated against control/format characters and HTML tags, and names are trimmed; oversized payloads (10KB limit), malformed JSON, and BCrypt-truncating passwords (>72 UTF-8 bytes) are rejected early.
 
 ## ⚙️ Configuration & Environment Variables
 
@@ -103,7 +104,7 @@ All required runtime settings in [`application.properties`](src/main/resources/a
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` headers when behind a reverse proxy |
 | `POKER_DISCONNECT_GRACE_PERIOD_MS` | `120000` (2 minutes) | Per-player reconnect grace period before removal |
 | `POKER_ROUND_END_DISPLAY_DELAY_MS` | `0` | Delay before opening the ready gate after showdown |
-| `POKER_READY_COUNTDOWN_MS` | `30000` (30 seconds) | Shared inter-hand ready countdown duration |
+| `POKER_READY_COUNTDOWN_MS` | `60000` (60 seconds; code default `30000`) | Shared inter-hand ready countdown duration |
 | `POKER_GAME_END_DISPLAY_DELAY_MS` | `20000` (20 seconds) | Retention delay before destroying a finished room/game |
 | `POKER_GAME_TURN_ALLOWANCE_MS` | `60000` (optional; default applies when unset) | Time the player to act has before being timed out |
 | `POKER_GAME_AUTO_ADVANCE_STEP_DELAY_MS` | `4000` (optional) | Pause between automatically dealt streets when all remaining players are all-in |
@@ -111,7 +112,7 @@ All required runtime settings in [`application.properties`](src/main/resources/a
 | `POKER_GAME_GAME_INACTIVITY_ALLOWANCE_MS` | `900000` (optional, 15 minutes) | Idle time before an active game is abandoned |
 | `POKER_ROOM_LOBBY_INACTIVITY_MS` | `1800000` (optional, 30 minutes) | Idle time before a lobby is deleted |
 | `POKER_RATE_LIMITING_ENABLED` | `true` | Enable Bucket4j REST and STOMP rate limiting |
-| `POKER_PERSISTENCE_ENABLED` | `false` | Enable encrypted per-room state-image WAL recovery |
+| `POKER_PERSISTENCE_ENABLED` | `false` | Enable encrypted per-room WAL recovery |
 | `POKER_PERSISTENCE_DIRECTORY` | `./data/poker-wal` | Directory for encrypted per-room WAL files |
 | `POKER_PERSISTENCE_CURRENT_KEY_ID` | `current` | Active key identifier in the encryption keyring |
 | `POKER_PERSISTENCE_KEY_CURRENT` | *(Base64, 256-bit / 32-byte AES key)* | AES-256-GCM key for `current` key ID |
@@ -133,14 +134,14 @@ All required runtime settings in [`application.properties`](src/main/resources/a
 | --- | --- | --- | --- | --- |
 | `POST` | `/api/room/create` | Public | `TokenResponse` | Create a room (2–10 players, optional password) and issue a room-bound JWT |
 | `POST` | `/api/room/join` | Public | `TokenResponse` | Join an existing room by name and issue a room-bound JWT |
-| `GET` | `/api/room/{roomId}` | Bearer JWT | `RoomDataResponse` | Fetch current lobby/room snapshot |
+| `GET` | `/api/room/{roomId}` | Bearer JWT | `RoomDataResponse` | Fetch the current room view |
 | `POST` | `/api/room/{roomId}/start-game` | Bearer JWT (Host) | `204 No Content` | Start the poker game for the room |
-| `POST` | `/api/room/{roomId}/leave` | Bearer JWT | `204 No Content` | Leave a lobby or active game (transfers host in lobby or auto-folds active hand) |
-| `GET` | `/api/game/{gameId}/state` | Bearer JWT | `PublicGameStateResponse` | Fetch current public table snapshot |
+| `POST` | `/api/room/{roomId}/leave` | Bearer JWT | `204 No Content` | Leave a lobby or active game (closes lobby if host leaves, or transfers host and removes player in a running game) |
+| `GET` | `/api/game/{gameId}/state` | Bearer JWT | `PublicGameStateResponse` | Fetch the current public table view |
 | `GET` | `/api/game/{gameId}/private-state` | Bearer JWT | `PrivatePlayerState` | Fetch authenticated player's hole cards |
-| `GET` | `/api/game/{gameId}/review` | Bearer JWT | `PublicGameStateResponse` | Fetch frozen terminal result (`gameEnd` populated) after game completion |
+| `GET` | `/api/game/{gameId}/review` | Bearer JWT | `PublicGameStateResponse` | Fetch the finished game's result (`gameEnd` populated) until the review time is over |
 | `POST` | `/api/game/{gameId}/claim-win` | Bearer JWT | `PublicGameStateResponse` | Claim victory (`gameEnd` populated) when all remaining opponents are disconnected |
-| `GET` | `/actuator/health` | Public | Actuator JSON | Server readiness and `pokerPersistenceHealth` details (`mode`: `DURABLE` / `MEMORY_ONLY` / `RECOVERING`, `unsavedRoomCount`, `activeWalCount`) |
+| `GET` | `/actuator/health` | Public | Actuator JSON | `DOWN` until startup recovery has finished, then `UP`; save failures show in the logs |
 
 ### WebSocket / STOMP Channels
 
@@ -149,9 +150,9 @@ All required runtime settings in [`application.properties`](src/main/resources/a
   - `/app/{gameId}/action` — Submit betting action (`FOLD`, `CHECK`, `CALL`, `BET`, `RAISE`, `ALL_IN`)
   - `/app/{gameId}/ready` — Mark player ready during post-hand countdown
   - `/app/{gameId}/unready` — Unmark player ready during post-hand countdown
-- **Client Subscribe (`SUBSCRIBE`):**
-  - `/room/{roomId}` — `RoomDataResponse` snapshots for membership, host transfer, game start, and room closure (`closedReason`)
-  - `/game/{gameId}` — `PublicGameStateResponse` snapshots (with `handNumber`/`stateRevision` and optional `gameEnd`)
+- **Client Subscribe (`SUBSCRIBE`):** a `SUBSCRIBE` with a `receipt` header gets a `RECEIPT` once registered
+  - `/room/{roomId}` — `RoomDataResponse` views for membership, host transfer, game start, and room closure (`closedReason`)
+  - `/game/{gameId}` — `PublicGameStateResponse` views (with `handNumber`/`stateRevision` and optional `gameEnd`)
   - `/user/queue/private` — Authenticated player's `PrivatePlayerState` hole cards and `PlayerFeedbackResponse` errors/notices
 
 ## ✅ Build & Verification
@@ -180,11 +181,12 @@ The test suite verifies the mathematical correctness of the poker rules engine, 
 
 ### Key Verification Areas
 
-- `HttpSecurityIT`, `WebSocketSecurityAndRateLimitIT`, & `WebSocketAdviceAndBoundaryIT`: Identity isolation, membership-bound JWTs, STOMP destination guards, rate limiting, and private queue protection.
-- `PlayerReconnectE2E` & `TimingAndInactivityIT`: Disconnect grace windows, multi-session tracking, reconnect state restoration, inactivity expiry, and win claiming.
-- `GameplayLifecycleE2E`, `RoomLobbyE2E`, & `LifecycleCoordinationIT`: End-to-end lobby lifecycle, deal, betting rounds, showdown, ready gates, concurrency coordination, and game completion.
+- `room` tests (`RoomBettingTest`, `RoomShowdownTest`, `RoomHandProgressionTest`, `RoomTimeTest`, and the rest): every poker and lobby rule through `Room.handle`, with plain values and chip conservation checks.
+- `RoomService*Test`: the runtime with an in-memory store, a recording publisher, fake timers, a fake clock and a stacked deck: saving, retries, startup, shutdown and WebSocket tabs.
+- `EncryptedWalStoreIT`: encrypted WAL saves, torn-tail recovery, compaction, quarantine and storage-fault injection on a real disk.
+- `HttpSecurityIT`, `WebSocketAuthInterceptorIT`, `RoomControllerIT` & `GameControllerIT`: identity isolation, membership-bound JWTs, STOMP destination guards, rate limiting and the REST contract.
+- `*E2E` (`GameplayLifecycleE2E`, `RoomLobbyE2E`, `PlayerReconnectE2E`, `PersistenceRestartE2E`, `SecurityContractE2E`, and more): the full server over HTTP and STOMP only, as the frontend uses it.
 - `HandEvaluatorTest`: Mathematical evaluation of 7-card combinations down to the best 5-card hand.
-- `PersistenceRecoveryTest`, `PersistenceRestartIT`, `PersistenceCoordinationIT`, & `PersistenceAvailabilityTransportIT`: Encrypted state-image WAL commits, torn-tail recovery, quarantine, `MEMORY_ONLY` runtime degradation, and deadline rescheduling across restarts.
 
 ## 🐳 Docker & CI/CD
 
@@ -205,7 +207,7 @@ docker run --rm -p 8080:8080 --env-file .env poker-backend
 
 - [AI & Project Context](docs/ai/PROJECT.md) — Canonical architecture, concurrency model, and developer guide.
 - [Domain Glossary](GLOSSARY.md) — Plain-English definitions of room, game, betting, and recovery terms.
-- [Architecture Decision Records](docs/adr/) — ADRs covering `RoomCoordinator` single-boundary concurrency, encrypted state-image WAL, JWT session-membership validation, unified room and game identity, and epoch-deadline scheduling.
+- [Architecture Decision Records](docs/adr/) — ADRs covering the room runtime with immutable room state, single-boundary room locking, the encrypted WAL, JWT session-membership validation, unified room and game identity, and epoch-deadline scheduling.
 
 ## 🗺️ Future Roadmap
 

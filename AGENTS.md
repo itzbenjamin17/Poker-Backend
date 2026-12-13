@@ -1,7 +1,5 @@
 # AGENTS.md
 
-> **Redesign branch:** [docs/redesign.md](docs/redesign.md) is the working plan for this branch and overrides `AGENTS.md`, `docs/ai/PROJECT.md`, `CODING_STANDARDS.md`, and the ADRs where they conflict until step 9 updates those documents.
-
 Canonical architecture and domain invariants live in [docs/ai/PROJECT.md](docs/ai/PROJECT.md). Read it before modifying code, then consult the relevant [ADRs](docs/adr/) for architecture changes. Use source and configuration for exact behavior.
 
 ## Build, Test, And Context
@@ -28,9 +26,9 @@ Canonical architecture and domain invariants live in [docs/ai/PROJECT.md](docs/a
 
 ## Architecture And Domain Invariants
 
-- **Room coordination:** `RoomCoordinator` is the single concurrency boundary per room ([ADR-0007](docs/adr/0007-room-coordinator-single-boundary-concurrency.md)); follow the two-part room-lock rule in [docs/ai/PROJECT.md](docs/ai/PROJECT.md#room-game-and-concurrency-model) and add no independent module locks or transactions.
-- **Module ownership:** Internal lifecycle modules call their owners directly, not `GameLifecycleService` compatibility delegates. Avoid hand-progression/readiness dependency cycles.
-- **Durability:** Preserve `@DurableMutation` boundaries, injected-clock semantics, and `MEMORY_ONLY` runtime persistence-outage behavior ([docs/ai/PROJECT.md](docs/ai/PROJECT.md#durable-recovery), [ADR-0001](docs/adr/0001-encrypted-state-image-wal-with-spring-aop.md)).
+- **One way to change a room:** every create, join, command, read, socket event and timer goes through `com.pokergame.runtime.RoomService`, which takes the room lock once ([ADR-0007](docs/adr/0007-room-coordinator-single-boundary-concurrency.md)). Add no other locks, transactions or entry points; see [docs/ai/PROJECT.md](docs/ai/PROJECT.md#room-runtime-and-concurrency-model).
+- **Immutable room state:** `Room` and everything it holds are records; `Room.handle` returns a new `Room` or a refusal and never changes the one it is called on ([ADR-0008](docs/adr/0008-explicit-room-runtime-with-immutable-room-state.md)). Poker rules live only in `room`, which takes the time and a shuffled deck as arguments and uses no Spring, I/O, locks or logging.
+- **Durability:** `RoomStore.save` does the whole encrypted WAL write and never throws; keep injected-clock semantics and the save-retry policy ([docs/ai/PROJECT.md](docs/ai/PROJECT.md#durable-recovery), [ADR-0001](docs/adr/0001-encrypted-state-image-wal-with-spring-aop.md)).
 - **Coding standards and logging:** Reviewers enforce [CODING_STANDARDS.md](CODING_STANDARDS.md).
 
 ## Issue Tracker And Domain References

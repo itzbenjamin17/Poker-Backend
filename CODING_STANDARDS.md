@@ -4,9 +4,9 @@ Reviewers enforce these standards on every change. System architecture and runti
 
 ## Naming And Javadoc
 
-- **Plain-English identifiers:** Use clear verb phrases (`removePlayers`, `selectNextHost`, `deleteGameAndRoom`, `buildLiveGameState`, `PostSaveActions`).
+- **Plain-English identifiers:** Use clear verb phrases (`findRoomId`, `checkMembership`, `buildRoomData`, `retryUnsavedRooms`, `getPlayersInHand`).
 - **Distinct names:** Names in the same area must not differ only by a suffix, a prefix or letter case (`Applied`, `apply`, `AppliedCommand`, `appliedCommand`). If two things need a table to tell them apart, rename one of them.
-- **Domain terms:** Prefer plain-English terms from [GLOSSARY.md](GLOSSARY.md) (`RoomSnapshot`, `RecoveredRoom`, `RoomSnapshotMapper`, `FinalGameState`, `GameEndState`, `pausedForDisconnectedSurvivor`, `timerVersion`, and plain *"room lock"*); avoid internal jargon (*durable mutation* outside `@DurableMutation`, *terminal result / terminal review / terminal room*, *cleanup intent*, *rehydrated*, *state image*, *authoritative mutation*, *room lease*, or *coordination lease*).
+- **Domain terms:** Prefer plain-English terms from [GLOSSARY.md](GLOSSARY.md) (`Command`, `Outcome`, `Domain event`, `Scheduled event`, `timerVersion`, `Membership`, and plain *"room lock"*); avoid internal jargon (*mutation*, *aggregate snapshot*, *terminal result / terminal review / terminal room*, *cleanup intent*, *rehydrated*, *state image*, *room lease*, or *coordination lease*).
 - **Javadoc scope:** Document classes and non-`private` methods (`public`, `protected`, and package-private collaborator entry points) in plain English covering contract, side effects, and exceptions, with `@param`, `@return`, and `@throws` tags where relevant; leave trivial getters and setters undocumented.
 - **Javadoc length:** Keep it to the contract: one or two sentences saying what the type or method guarantees, plus `@throws` where it throws. Omit `@param` for a record component whose name already says what it holds, and don't explain another module's job in a class's Javadoc.
 - **Private methods and inline comments:** Let descriptive `private` method names carry intent without Javadoc; add a short comment only to explain a non-obvious *why*, domain edge case, room-lock assumption, or ordering dependency.
@@ -26,9 +26,9 @@ Reviewers enforce these standards on every change. System architecture and runti
   9. `private` helper methods
   10. Simple getters and setters
   11. Nested records, enums, or helper types
-- **Constructors and DI:** Use a single constructor per `@Service`, `@Component`, or controller bean injected directly by Spring (omit test-only constructor overloads, `@Autowired(required = false)` setters, `Objects.requireNonNull` on Spring-injected beans, and `@Lazy self` / `mutationProxy()` fields). Use `ObjectProvider<...>` when a scheduled callback needs a proxy, and extract a separate Spring bean rather than relying on `AopContext.currentProxy()` when a call must enter `@DurableMutation`.
+- **Constructors and DI:** Use a single constructor per `@Service`, `@Component`, or controller bean injected directly by Spring (omit test-only constructor overloads, `@Autowired(required = false)` setters, and `Objects.requireNonNull` on Spring-injected beans). Wire our own modules without `@Lazy`, `ObjectProvider` or self-references: an outward call goes through an interface the calling module owns (`RoomTimers`, `RoomPublisher`, `RoomStore`), and a timer reaches the runtime only through the callback passed with `sync`. `@Lazy` is allowed only where our beans meet Spring's WebSocket configuration.
 - **Null-handling:** `import static java.util.Objects.requireNonNull;` and use `requireNonNull(arg, "arg must not be null");` as a standalone statement for arguments validated without logging. Keep `if (obj == null)` checks when logging or throwing a domain exception.
-- **Validation and exceptions:** Annotate validated REST request bodies with `@Valid`. Map client and state rejections through `BadRequestException` or `IllegalArgumentException` (400), `UnauthorisedActionException` (403), `ResourceNotFoundException` (404), `ConflictException` (409), and `TooManyRequestsException` (429). Throw `IllegalStateException` (500) directly when an internal invariant is broken and let `ControllerExceptionHandler` log the error once.
+- **Validation and exceptions:** Annotate validated REST request bodies with `@Valid`. A rule refusal is a value, not an exception: `room` returns `Outcome.Rejected` with a `RejectionCode`, the runtime returns `Result.Refused`, and `web` maps it to a status and text through `RefusalResponses`. Throw `UnauthorisedActionException` (403) for a token bound to another room, `TooManyRequestsException` (429) for rate limits, and `IllegalArgumentException` (400) for a bad argument. Throw `IllegalStateException` (500) directly when an internal invariant is broken and let `ControllerExceptionHandler` log the error once.
 - **Plain sequential code:** Write methods top to bottom with `if` and early `return`, so the order things happen in is on the page. Don't pass lambdas between your own methods, take `Function` / `BiFunction` / `Supplier` parameters, or chain `map` / `flatMap` on your own result types just to share a few lines of setup: put the shared checks in one helper and repeat the one or two lines that call it. Lambdas are fine for streams and for callbacks another module or library asks for.
 
 ## Response Envelope
@@ -70,7 +70,7 @@ If a test needs any of these, fix the module shape rather than the test:
 ### E2E Rules
 
 - Keep E2E tests in `src/test/java/com/pokergame/e2e/`, named `*E2E.java`, each annotated with `@Tag("e2e")`.
-- Import nothing from `com.pokergame` except `PokerApplication` (no DTOs, enums, services, `JwtService`, `RoomCoordinator`, or `testutil` classes); decode JSON as `JsonNode` or `Map`.
+- Import nothing from `com.pokergame` except `PokerApplication` (no DTOs, enums, `RoomService`, `JwtService`, or `testutil` classes); decode JSON as `JsonNode` or `Map`.
 - Isolate every test with unique room names (random suffix) and no teardown through internals.
 - Follow the frontend waiting order: `CONNECT`; `SUBSCRIBE` with a `receipt` header and wait for `RECEIPT` (never Spring's broker registries); read the HTTP snapshot once; merge public game state by `(handNumber, stateRevision)` keeping the newest (`stateRevision` resets to `1` each hand), and keep the latest received message for room data and private state. Every later change must arrive by push with no HTTP polling fallback, except polling `GET /api/room/{roomId}` until `404` after finished-room review cleanup.
 - Read JWT claims (`sub`, `roomId`, `membershipId`) by Base64URL-decoding the payload, never through `JwtService`.
@@ -91,6 +91,6 @@ If a test needs any of these, fix the module shape rather than the test:
 ## Design Invariants
 
 Check every diff against [docs/ai/PROJECT.md](docs/ai/PROJECT.md):
-- **Room-lock rule:** §Room, Game, And Concurrency Model in [docs/ai/PROJECT.md](docs/ai/PROJECT.md#room-game-and-concurrency-model).
-- **Package boundary:** §Code Map (`persistence/` imports nothing from `service`, `config`, and `controller`).
-- **Check-first rule:** §Durable Recovery (validate all preconditions before mutating state).
+- **Room-lock rule:** §Room, Runtime, And Concurrency Model in [docs/ai/PROJECT.md](docs/ai/PROJECT.md#room-runtime-and-concurrency-model): only `RoomService` takes the room lock, once per call.
+- **Package boundary:** §Code Map: every import points one way (`room` imports nothing from the project; `views` and `persistence` import only `room`; `web` holds no `Room`).
+- **Immutable state:** `room` records are never changed in place; a rule returns a new record. Keep `room` free of Spring, Jackson annotations, logging, locks, `Clock`, randomness and I/O.

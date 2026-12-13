@@ -34,7 +34,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 /**
  * Sends STOMP frames through {@link WebSocketAuthInterceptor} with real tokens and a real runtime. A refused frame
- * throws, which makes Spring send an {@code ERROR} frame and close the session; the referee checks that part.
+ * throws, which makes Spring send an {@code ERROR} frame and close the session; the E2E suite checks that part.
  */
 @Tag("integration")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)

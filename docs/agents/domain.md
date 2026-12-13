@@ -29,7 +29,8 @@ Single-context repo:
 │   ├── 0004-unified-room-and-game-identity-lifecycle.md
 │   ├── 0005-hierarchical-monitor-locking-order.md
 │   ├── 0006-epoch-deadline-lifecycle-scheduling.md
-│   └── 0007-room-coordinator-single-boundary-concurrency.md
+│   ├── 0007-room-coordinator-single-boundary-concurrency.md
+│   └── 0008-explicit-room-runtime-with-immutable-room-state.md
 └── src/
 ```
 

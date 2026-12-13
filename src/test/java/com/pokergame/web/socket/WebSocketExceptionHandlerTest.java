@@ -2,6 +2,7 @@ package com.pokergame.web.socket;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.pokergame.persistence.PersistenceException;
 import com.pokergame.web.PlayerPrincipal;
 import com.pokergame.web.UnauthorisedActionException;
 import java.nio.charset.StandardCharsets;
@@ -9,6 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.converter.JacksonJsonMessageConverter;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
@@ -75,6 +78,33 @@ class WebSocketExceptionHandlerTest {
         JsonNode feedback = readPayload(sent.getFirst());
         assertThat(feedback.path("type").asString()).isEqualTo("PLAYER_NOTIFICATION");
         assertThat(feedback.path("message").asString()).isEqualTo("Request failed. Please try again.");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/app/room-1/ready, READY", "/app/room-1/unready, UNREADY"})
+    void givenStoreFailureOnAReadinessFrame_whenHandled_thenTheReadinessFallbackHidesTheDetails(String destination,
+            String action) {
+        handler.handleMessageException(new PersistenceException("WAL /data/rooms/room-1.wal is corrupt"), ALICE,
+                buildFrame(destination, "{}"));
+
+        JsonNode feedback = readPayload(sent.getFirst());
+        assertThat(feedback.path("type").asString()).isEqualTo("ACTION_ERROR");
+        assertThat(feedback.path("code").asString()).isEqualTo("ACTION_REJECTED");
+        assertThat(feedback.path("action").asString()).isEqualTo(action);
+        assertThat(feedback.path("message").asString()).isEqualTo("Could not update readiness. Please try again.");
+    }
+
+    @Test
+    void givenFeedbackLongerThanANotice_whenAnActionFrameFails_thenTheWholeMessageIsSent() {
+        String longMessage = "Raises must be at least the size of the last raise, so enter 40 chips or more to raise.";
+        handler.handleMessageException(new InvalidActionRequestException("refused", "MIN_RAISE", longMessage), ALICE,
+                buildFrame("/app/room-1/action", "{\"action\":\"RAISE\",\"amount\":25}"));
+
+        JsonNode feedback = readPayload(sent.getFirst());
+        assertThat(longMessage).hasSizeGreaterThan(80);
+        assertThat(feedback.path("code").asString()).isEqualTo("MIN_RAISE");
+        assertThat(feedback.path("action").asString()).isEqualTo("RAISE");
+        assertThat(feedback.path("message").asString()).isEqualTo(longMessage);
     }
 
     private SimpMessagingTemplate buildTemplate() {

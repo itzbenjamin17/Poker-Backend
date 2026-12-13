@@ -41,6 +41,17 @@ class DeckTest {
         assertThatThrownBy(() -> empty.deal(1)).isInstanceOf(IllegalStateException.class);
     }
 
+    @Test
+    void givenPartlyDealtDeck_whenDealingEveryCardLeft_thenTheyAreDealtAndNoneRemain() {
+        Deck deck = new Deck(RoomTestData.cards(), 50);
+
+        Deck.DealtCards dealt = deck.deal(2);
+
+        assertThat(dealt.cards()).containsExactlyElementsOf(deck.cards().subList(50, 52));
+        assertThat(dealt.rest().remaining()).isZero();
+        assertThatThrownBy(() -> dealt.rest().deal(1)).hasMessage("The deck has only 0 cards left.");
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {-1, 3})
     void givenPositionOutsideTheDeck_whenBuildingDeck_thenThrows(int next) {

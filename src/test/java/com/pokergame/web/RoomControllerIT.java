@@ -145,6 +145,29 @@ class RoomControllerIT extends AbstractControllerSliceIT {
     }
 
     @Test
+    void givenPasswordWithSurroundingSpaces_whenJoining_thenOnlyTheExactPasswordJoins() throws Exception {
+        String roomName = uniqueName("Exact");
+        createRoom(roomName, HOST, " Secret ");
+
+        expectProblem(sendJoin(roomName, PLAYER, "Secret"), HttpStatus.BAD_REQUEST, "Invalid password");
+        expectProblem(sendJoin(roomName, PLAYER, " secret "), HttpStatus.BAD_REQUEST, "Invalid password");
+        expectProblem(sendJoin(roomName, PLAYER, "   "), HttpStatus.BAD_REQUEST, "Invalid password");
+        sendJoin(roomName, PLAYER, " Secret ").andExpect(status().isOk());
+    }
+
+    @Test
+    void givenNamesWithSurroundingSpaces_whenCreatingAndJoining_thenTheyAreTrimmed() throws Exception {
+        String roomName = uniqueName("Trim");
+        sendCreate(new CreateRoomRequest("  " + roomName + "  ", "  " + HOST + "  ", 6, 10, 20, 1000, null))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.playerName").value(HOST));
+
+        sendJoin("  " + roomName + "  ", "  " + PLAYER + "  ", null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.playerName").value(PLAYER));
+    }
+
+    @Test
     void givenBlankPasswordAtCreate_whenJoiningWithoutOne_thenJoined() throws Exception {
         String roomName = uniqueName("Open");
         createRoom(roomName, HOST, "   ");
@@ -404,7 +427,9 @@ class RoomControllerIT extends AbstractControllerSliceIT {
     private enum InvalidJoin {
         HTML_ROOM_NAME("<i>Room</i>", RoomControllerIT.PLAYER, null, "Input contains illegal HTML tags."),
         BLANK_PLAYER_NAME(null, "", null, "Player name is required"),
-        LONG_PASSWORD(null, RoomControllerIT.PLAYER, "p".repeat(51), "Password must be 50 characters or less");
+        LONG_PASSWORD(null, RoomControllerIT.PLAYER, "p".repeat(51), "Password must be 50 characters or less"),
+        OVERSIZED_PASSWORD(null, RoomControllerIT.PLAYER, RoomControllerIT.OVERSIZED_UNICODE_PASSWORD,
+                "Password must be at most 72 UTF-8 bytes.");
 
         private final String roomName;
         private final String playerName;
