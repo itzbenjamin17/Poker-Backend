@@ -42,6 +42,8 @@ class RoomToStringTest {
                 .doesNotContain("membership-carol");
         assertThat(new DomainEvent.MembershipEnded("bob", RoomTestData.BOB_MEMBERSHIP_ID).toString())
                 .doesNotContain(RoomTestData.BOB_MEMBERSHIP_ID);
+        assertThat(new DomainEvent.PlayerNotice("bob", RoomTestData.BOB_MEMBERSHIP_ID, "You're all in.").toString())
+                .doesNotContain(RoomTestData.BOB_MEMBERSHIP_ID);
     }
 
     @Test

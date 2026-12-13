@@ -29,25 +29,17 @@ public record Broadcasts(
     }
 
     /** One player's private state and the membership it is routed by. */
-    public record PrivateState(String playerName, String roomId, String membershipId, PrivatePlayerState state) {
+    public record PrivateState(Caller.Player player, PrivatePlayerState state) {
 
         public PrivateState {
-            requireNonNull(playerName, "playerName must not be null");
-            requireNonNull(roomId, "roomId must not be null");
-            requireNonNull(membershipId, "membershipId must not be null");
+            requireNonNull(player, "player must not be null");
             requireNonNull(state, "state must not be null");
-        }
-
-        /** Returns the principal name Spring routes {@code /user/queue/private} by. */
-        public String getPrincipalName() {
-            return playerName + ":" + roomId + ":" + membershipId;
         }
 
         /** Hides the membership id and the hole cards. */
         @Override
         public String toString() {
-            return "PrivateState[playerName=" + playerName + ", roomId=" + roomId
-                    + ", membershipId=<hidden>, state=<hidden>]";
+            return "PrivateState[player=" + player + ", state=<hidden>]";
         }
     }
 }

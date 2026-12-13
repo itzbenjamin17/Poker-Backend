@@ -18,6 +18,7 @@ import com.pokergame.room.Outcome.Applied;
 import com.pokergame.room.Outcome.Rejected;
 import com.pokergame.room.RoomCommand.JoinRoom;
 import com.pokergame.room.RoomCommand.LeaveRoom;
+import com.pokergame.room.RoomCommand.PlayerDisconnected;
 import com.pokergame.room.RoomCommand.PlayerReady;
 import com.pokergame.room.RoomCommand.PlayerReconnected;
 import com.pokergame.room.RoomCommand.PlayerUnready;
@@ -459,12 +460,31 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenHand_whenACommandChangesNothingInTheGame_thenStateRevisionStays() {
+    void givenHand_whenACommandChangesNothingInTheRoom_thenStateRevisionStays() {
         Room room = act(RoomTestData.startedWith(deck(""), "bob"), "bob", CALL);
 
         Room unchanged = handle(room, new PlayerReconnected("alice"));
 
         assertThat(game(unchanged).stateRevision()).isEqualTo(game(room).stateRevision());
+    }
+
+    @Test
+    void givenHand_whenAPlayerDisconnects_thenStateRevisionGoesUpByOne() {
+        Room room = act(RoomTestData.startedWith(deck(""), "bob"), "bob", CALL);
+
+        Room disconnected = handle(room, new PlayerDisconnected("alice"));
+
+        assertThat(game(disconnected).stateRevision()).isEqualTo(game(room).stateRevision() + 1);
+    }
+
+    @Test
+    void givenDisconnectedPlayer_whenTheyReconnect_thenStateRevisionGoesUpByOne() {
+        Room room = handle(act(RoomTestData.startedWith(deck(""), "bob"), "bob", CALL),
+                new PlayerDisconnected("alice"));
+
+        Room reconnected = handle(room, new PlayerReconnected("alice"));
+
+        assertThat(game(reconnected).stateRevision()).isEqualTo(game(room).stateRevision() + 1);
     }
 
     @Test

@@ -32,7 +32,8 @@ final class BettingRules {
         Game played = performAction(game, bigBlind, player.name(), command.action(), command.amount());
         Room next = GameFlow.moveHandOn(room.restartGameInactivity(now, timings), played, now, timings);
         if (command.action() == PlayerAction.CALL && game.getAmountOwed(player) > player.chips()) {
-            return new Applied(next, List.of(new PlayerNotice(player.name(), CALL_CONVERTED_TO_ALL_IN)));
+            String membershipId = room.findMember(player.name()).orElseThrow().membershipId();
+            return new Applied(next, List.of(new PlayerNotice(player.name(), membershipId, CALL_CONVERTED_TO_ALL_IN)));
         }
         return new Applied(next, List.of());
     }

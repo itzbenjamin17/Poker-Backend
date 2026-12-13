@@ -55,15 +55,11 @@ class RoomServiceSubmitTest {
                 assertThat(sent.roomData().orElseThrow().gameStarted()).isTrue();
                 assertThat(sent.publicState().orElseThrow().handNumber()).isEqualTo(1);
                 assertThat(sent.privateStates())
-                                .extracting(Broadcasts.PrivateState::getPrincipalName,
+                                .extracting(Broadcasts.PrivateState::player,
                                                 state -> state.state().holeCards())
                                 .containsExactly(
-                                                tuple(
-                                                                "alice:" + alice.roomId() + ":" + alice.membershipId(),
-                                                                List.of("AS", "AH")),
-                                                tuple(
-                                                                "bob:" + alice.roomId() + ":" + bob.membershipId(),
-                                                                List.of("2S", "7H")));
+                                                tuple(alice, List.of("AS", "AH")),
+                                                tuple(bob, List.of("2S", "7H")));
                 assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().phase())
                                 .isEqualTo(LobbyPhase.IN_GAME);
                 assertThat(runtime.timers().findRunning(alice.roomId(), ScheduledEventType.TURN_TIMEOUT)).isPresent();

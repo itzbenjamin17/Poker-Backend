@@ -8,10 +8,14 @@ import java.util.Optional;
 /** The room's settings plus when it was created. */
 public record RoomConfig(RoomSettings settings, Instant createdAt) {
 
-    static final int MIN_PLAYERS = 2;
-    static final int MAX_PLAYERS = 10;
-    static final int MIN_SMALL_BLIND = 1;
-    static final int BIG_BLIND_MULTIPLE = 2;
+    /** The fewest seats a room may have. */
+    public static final int MIN_PLAYERS = 2;
+    /** The most seats a room may have. */
+    public static final int MAX_PLAYERS = 10;
+    /** The smallest small blind. */
+    public static final int MIN_SMALL_BLIND = 1;
+    /** How many small blinds the big blind must at least be. */
+    public static final int BIG_BLIND_MULTIPLE = 2;
 
     /**
      * Repeats the game-rule check of {@link Room#create} as a last defence.

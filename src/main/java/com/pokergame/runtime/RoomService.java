@@ -39,7 +39,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
@@ -103,7 +102,7 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
      * @return the new room id and the host's membership id, or
      *         {@code ROOM_NAME_TAKEN} or
      *         {@code INVALID_ROOM_SETTINGS}
-     * @throws IllegalStateException once shutdown has begun
+     * @throws ServerShuttingDownException once shutdown has begun
      */
     public Result<CreatedRoom> create(RoomSettings settings, String hostName) {
         requireNonNull(settings, "settings must not be null");
@@ -114,7 +113,7 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
         try (RoomLease _ = roomLocks.acquire(roomId);
                 MdcScope _ = MdcUtils.setContext(roomId, hostName, null)) {
             if (shuttingDown) {
-                throw new IllegalStateException("The server is shutting down.");
+                throw new ServerShuttingDownException();
             }
             if (roomNames.putIfAbsent(key, roomId) != null) {
                 logger.info("Room creation refused: the name is taken");
@@ -150,35 +149,49 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
     }
 
     /**
+     * Returns the password hash of a lobby that can still be joined, empty when it
+     * has no password, so the caller can check a password without the room lock.
+     *
+     * @return the hash, or the refusal a join would get before its password counts
+     * @throws ServerShuttingDownException once shutdown has begun
+     */
+    public Result<Optional<String>> findPasswordHash(String roomId) {
+        requireNonNull(roomId, "roomId must not be null");
+        try (RoomLease _ = roomLocks.acquire(roomId)) {
+            if (shuttingDown) {
+                throw new ServerShuttingDownException();
+            }
+            Optional<Outcome.Rejected> refusal = findJoinRefusal(roomId, clock.instant());
+            if (refusal.isPresent()) {
+                return Result.refuse(refusal.get());
+            }
+            return new Result.Ok<>(rooms.get(roomId).config().settings().passwordHash());
+        }
+    }
+
+    /**
      * Joins a player to a lobby.
      *
-     * @param passwordMatches tells whether the password the player gave matches the
-     *                        room's hash; it may not be
-     *                        called at all
+     * @param passwordMatched whether the password the player gave matches the
+     *                        room's hash; ignored when the room has no password
      * @return the player's new membership id, or the refusal
-     * @throws IllegalStateException once shutdown has begun
+     * @throws ServerShuttingDownException once shutdown has begun
      */
-    public Result<Joined> join(String roomId, String playerName, Predicate<String> passwordMatches) {
+    public Result<Joined> join(String roomId, String playerName, boolean passwordMatched) {
         requireNonNull(roomId, "roomId must not be null");
         requireNonNull(playerName, "playerName must not be null");
-        requireNonNull(passwordMatches, "passwordMatches must not be null");
         String membershipId = generateId();
         try (RoomLease _ = roomLocks.acquire(roomId)) {
             if (shuttingDown) {
-                throw new IllegalStateException("The server is shutting down.");
+                throw new ServerShuttingDownException();
             }
             Instant now = clock.instant();
-            Optional<Outcome.Rejected> refusal = checkHasAccess(roomId, new Caller.Anonymous(), now);
+            Optional<Outcome.Rejected> refusal = findJoinRefusal(roomId, now);
             if (refusal.isPresent()) {
                 return Result.refuse(refusal.get());
             }
             Room room = rooms.get(roomId);
-            refusal = room.findJoinRefusal();
-            if (refusal.isPresent()) {
-                return Result.refuse(refusal.get());
-            }
-            boolean matched = room.config().settings().passwordHash().map(passwordMatches::test).orElse(true);
-            return switch (runCommand(roomId, room, new JoinRoom(playerName, membershipId, matched), now)) {
+            return switch (runCommand(roomId, room, new JoinRoom(playerName, membershipId, passwordMatched), now)) {
                 case Result.Refused<Broadcasts> refused -> refused.retyped();
                 case Result.Ok<Broadcasts> _ -> new Result.Ok<>(new Joined(membershipId));
             };
@@ -192,7 +205,7 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
      * @return the public game state after the command, empty when the room has no
      *         game or closed, or the refusal
      * @throws IllegalArgumentException if the command names another player
-     * @throws IllegalStateException once shutdown has begun
+     * @throws ServerShuttingDownException once shutdown has begun
      */
     public Result<Optional<PublicGameStateResponse>> submit(String roomId, Caller.Player caller,
             PlayerCommand command) {
@@ -204,7 +217,7 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
         }
         try (RoomLease _ = roomLocks.acquire(roomId)) {
             if (shuttingDown) {
-                throw new IllegalStateException("The server is shutting down.");
+                throw new ServerShuttingDownException();
             }
             Instant now = clock.instant();
             Optional<Outcome.Rejected> refusal = checkHasAccess(roomId, caller, now);
@@ -393,14 +406,18 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
     /**
      * Brings back every saved room (startup steps 2 and 3), quarantining any that
      * throws or is refused on {@code ServerRestarted}, then reports recovery
-     * finished.
+     * finished. It runs only once.
      *
      * @throws com.pokergame.persistence.PersistenceException if the saved rooms
      *                                                        cannot be loaded,
      *                                                        which stops startup
+     * @throws IllegalStateException if the runtime has started before
      */
     @Override
     public void start() {
+        if (recoveryFinished) {
+            throw new IllegalStateException("The runtime cannot start again after it stops.");
+        }
         Map<String, Room> loaded = store.loadAll();
         int quarantined = 0;
         for (Room room : loaded.values()) {
@@ -564,6 +581,16 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
         return Optional.empty();
     }
 
+    // The refusals a join gets before its password counts: a missing, expired or
+    // already started room. Call under the room lock.
+    private Optional<Outcome.Rejected> findJoinRefusal(String roomId, Instant now) {
+        Optional<Outcome.Rejected> refusal = checkHasAccess(roomId, new Caller.Anonymous(), now);
+        if (refusal.isPresent()) {
+            return refusal;
+        }
+        return rooms.get(roomId).findJoinRefusal();
+    }
+
     // Asks the room to handle the command and commits its answer if it accepted,
     // returning the views it sent.
     // Call under the room lock.
@@ -690,7 +717,8 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
         Game game = room.game().orElseThrow();
         return room.members().stream()
                 .filter(member -> game.player(member.name()).isPresent())
-                .map(member -> new Broadcasts.PrivateState(member.name(), room.roomId(), member.membershipId(),
+                .map(member -> new Broadcasts.PrivateState(
+                        new Caller.Player(member.name(), room.roomId(), member.membershipId()),
                         Views.privateView(room, member.name())))
                 .toList();
     }
@@ -733,5 +761,14 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
     @Override
     public int getPhase() {
         return LIFECYCLE_PHASE;
+    }
+
+    /**
+     * Returns false, so a paused test context leaves the runtime running. The web server is not paused either, so
+     * its sockets stay open, and the runtime must keep counting them.
+     */
+    @Override
+    public boolean isPauseable() {
+        return false;
     }
 }

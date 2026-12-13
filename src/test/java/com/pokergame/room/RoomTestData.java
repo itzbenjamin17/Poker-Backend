@@ -372,7 +372,7 @@ final class RoomTestData {
     /** One outcome that carries every kind of domain event. */
     static Applied appliedWithEvents() {
         return new Applied(everyPartFilled(List.of()), new ArrayList<>(List.of(
-                new PlayerNotice("alice", "Your raise was turned into an all-in."),
+                new PlayerNotice("alice", ALICE_MEMBERSHIP_ID, "Your raise was turned into an all-in."),
                 new MembershipEnded("bob", BOB_MEMBERSHIP_ID),
                 new RoomClosed(Optional.of(ClosedReason.HOST_LEFT)))));
     }

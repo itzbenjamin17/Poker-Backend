@@ -1332,7 +1332,7 @@ These refusals happen in filters, CORS, Spring MVC/Jackson decoding, or Bean Val
 | `POST /api/room/create` Bean Validation (`@Valid`) | `buyIn < bigBlind` (`@AssertTrue`) | `web` / `INVALID_ROOM_SETTINGS` | `400` | `"Buy-in must be at least the big blind amount."` | No |
 | `POST /api/room/join` Bean Validation (`@Valid`) | Blank / overlong / control / format / HTML `roomName` or `playerName`, or `password` > 50 chars / control chars / > 72 UTF-8 bytes | `web` | `400` | Same exact field messages as `CreateRoomRequest` above | No |
 | Any HTTP route | Missing required query/form parameter (`MissingServletRequestParameterException`) | `web` | `400` | `"Required parameter '<name>' is missing"` | No |
-| Any HTTP route | `IllegalArgumentException` outside domain exceptions (e.g. `InputSanitizer`) | `web` | `400` | `"Invalid request"` | No |
+| Any HTTP route | `IllegalArgumentException` outside domain exceptions (e.g. `RoomService.submit` given a command for another player) | `web` | `400` | `"Invalid request"` | No |
 | Any HTTP route | `SecurityException` outside domain exceptions | `web` | `403` | `"Access denied"` | No |
 | Any HTTP route | Unresolvable route (`NoResourceFoundException`) | `web` | `404` | Empty body | No |
 | Any HTTP route | Unsupported HTTP method (`HttpRequestMethodNotSupportedException`) | `web` | `405` | `"HTTP method not supported for this endpoint"` | No |

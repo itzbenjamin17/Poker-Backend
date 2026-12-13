@@ -106,7 +106,7 @@ public record Room(
 
     /**
      * Applies a command and returns the next room or a refusal; the game's {@code stateRevision} goes up when
-     * the game changes.
+     * the room changes within a hand.
      *
      * @param freshDeck used only if the command starts a hand
      */
@@ -141,14 +141,19 @@ public record Room(
     }
 
     // The one place for the stateRevision rule: the rules set 1 when a hand starts, and any other change to
-    // the game within the same hand adds 1.
+    // the room within the same hand adds 1. The room, not only the game: who is connected lives in the members,
+    // and a client keeps a public snapshot only if its revision is newer. A finished game keeps its result as it
+    // is, so a change outside it, such as a member leaving, does not count.
     private Outcome countRevision(Outcome outcome) {
         if (!(outcome instanceof Applied applied) || game.isEmpty() || applied.next().game().isEmpty()) {
             return outcome;
         }
         Game before = game.get();
         Game after = applied.next().game().get();
-        if (after.handNumber() != before.handNumber() || after.equals(before)) {
+        if (after.handNumber() != before.handNumber() || applied.next().equals(this)) {
+            return outcome;
+        }
+        if (after.equals(before) && after.stage() instanceof Stage.InReview) {
             return outcome;
         }
         return new Applied(applied.next().withGame(after.advanceRevisionFrom(before.stateRevision())),

@@ -6,13 +6,24 @@ import java.util.Optional;
 
 public sealed interface DomainEvent {
 
-    /** A message for one player. */
-    record PlayerNotice(String playerName, String message) implements DomainEvent {
+    /**
+     * A message for one player.
+     *
+     * @param membershipId the membership the message is routed by, so a later member with the same name never gets it
+     */
+    record PlayerNotice(String playerName, String membershipId, String message) implements DomainEvent {
 
-        /** Checks that both parts are present. */
+        /** Checks that every part is present. */
         public PlayerNotice {
             requireNonNull(playerName, "playerName must not be null");
+            requireNonNull(membershipId, "membershipId must not be null");
             requireNonNull(message, "message must not be null");
+        }
+
+        /** Hides the membership id. */
+        @Override
+        public String toString() {
+            return "PlayerNotice[playerName=" + playerName + ", membershipId=<hidden>, message=" + message + "]";
         }
     }
 

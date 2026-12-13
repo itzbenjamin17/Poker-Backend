@@ -294,7 +294,7 @@ class RoomBettingTest {
                 RoomTestData.TIMINGS);
 
         assertThat(applied.events())
-                .containsExactly(new PlayerNotice("bob", "Not enough chips to call. You're all in."));
+                .containsExactly(new PlayerNotice("bob", "membership-bob", "Not enough chips to call. You're all in."));
         assertThat(player(applied.next(), "bob").allIn()).isTrue();
         assertThat(player(applied.next(), "bob").chips()).isZero();
         assertThat(player(applied.next(), "bob").currentBet()).isEqualTo(195);

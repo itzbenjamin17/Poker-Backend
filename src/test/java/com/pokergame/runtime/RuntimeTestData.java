@@ -117,7 +117,7 @@ final class RuntimeTestData {
 
         /** Joins the room without a password and returns the joiner as a caller. */
         Caller.Player join(String roomId, String playerName) {
-            Joined joined = requireOk(service.join(roomId, playerName, hash -> false));
+            Joined joined = requireOk(service.join(roomId, playerName, false));
             return new Caller.Player(playerName, roomId, joined.membershipId());
         }
 

@@ -131,7 +131,7 @@ class RoomServiceShutdownTest {
     }
 
     @Test
-    void givenShutdownBegun_whenAPlayerSubmitsACommand_thenIllegalStateAndNothingIsSavedOrSent() {
+    void givenShutdownBegun_whenAPlayerSubmitsACommand_thenServerShuttingDownAndNothingIsSavedOrSent() {
         service.start();
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
         Caller.Player bob = runtime.join(alice.roomId(), "bob");
@@ -140,7 +140,7 @@ class RoomServiceShutdownTest {
         service.stop();
 
         assertThatThrownBy(() -> service.submit(alice.roomId(), bob, new RoomCommand.LeaveRoom("bob")))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(ServerShuttingDownException.class);
 
         assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
         assertThat(runtime.publisher().getSent()).isEqualTo(List.of());
@@ -163,21 +163,42 @@ class RoomServiceShutdownTest {
     }
 
     @Test
-    void givenShutdownBegun_whenCreatingARoom_thenIllegalState() {
+    void givenShutdownBegun_whenCreatingARoom_thenServerShuttingDown() {
         service.start();
         service.stop();
 
         assertThatThrownBy(() -> service.create(buildSettings("Saturday Night"), "carol"))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(ServerShuttingDownException.class);
     }
 
     @Test
-    void givenShutdownBegun_whenJoiningARoom_thenIllegalState() {
+    void givenShutdownBegun_whenJoiningARoom_thenServerShuttingDown() {
         service.start();
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
         service.stop();
 
-        assertThatThrownBy(() -> service.join(alice.roomId(), "dave", hash -> false))
-                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> service.join(alice.roomId(), "dave", false))
+                .isInstanceOf(ServerShuttingDownException.class);
+    }
+
+    @Test
+    void givenShutdownBegun_whenFindingAPasswordHash_thenServerShuttingDown() {
+        service.start();
+        Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
+        service.stop();
+
+        assertThatThrownBy(() -> service.findPasswordHash(alice.roomId()))
+                .isInstanceOf(ServerShuttingDownException.class);
+    }
+
+    @Test
+    void givenStoppedRuntime_whenStartingAgain_thenItRefusesToStart() {
+        service.start();
+        service.stop();
+
+        assertThatThrownBy(service::start)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("The runtime cannot start again after it stops.");
+        assertThat(service.isRunning()).isFalse();
     }
 }

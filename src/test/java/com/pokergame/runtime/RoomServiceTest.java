@@ -127,7 +127,7 @@ class RoomServiceTest {
         Caller.Player alice = runtime.createRoom(new RoomSettings("Friday Night", 3, 5, 10, 200, Optional.empty()));
 
         List<Result<Joined>> results = runConcurrently(8,
-                i -> service.join(alice.roomId(), "player" + i, hash -> false));
+                i -> service.join(alice.roomId(), "player" + i, false));
 
         assertThat(results).filteredOn(Result.Ok.class::isInstance).hasSize(2);
         assertThat(results).filteredOn(Result.Refused.class::isInstance)
@@ -154,7 +154,7 @@ class RoomServiceTest {
     void givenALobby_whenJoining_thenTheJoinerIsAMemberWithANewMembershipAndTheRoomViewIsSent() {
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
 
-        Joined joined = requireOk(service.join(alice.roomId(), "bob", hash -> false));
+        Joined joined = requireOk(service.join(alice.roomId(), "bob", false));
 
         assertThat(joined.membershipId()).isNotBlank().isNotEqualTo(alice.membershipId());
         assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().members())
@@ -168,14 +168,26 @@ class RoomServiceTest {
     }
 
     @Test
-    void givenARoomWithAPassword_whenJoiningWithAWrongOne_thenWrongPasswordAfterCheckingTheRoomsHash() {
+    void givenARoomWithAPassword_whenFindingItsPasswordHash_thenTheRoomsHash() {
         Caller.Player alice = runtime.createRoom(buildSettingsWithPassword("Friday Night"));
-        List<String> checkedHashes = new ArrayList<>();
 
-        Result<Joined> result = service.join(alice.roomId(), "bob", hash -> checkedHashes.add(hash) && false);
+        assertThat(requireOk(service.findPasswordHash(alice.roomId()))).contains(PASSWORD_HASH);
+    }
+
+    @Test
+    void givenARoomWithoutAPassword_whenFindingItsPasswordHash_thenEmpty() {
+        Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
+
+        assertThat(requireOk(service.findPasswordHash(alice.roomId()))).isEmpty();
+    }
+
+    @Test
+    void givenARoomWithAPassword_whenJoiningWithAWrongOne_thenWrongPasswordAndNoNewMember() {
+        Caller.Player alice = runtime.createRoom(buildSettingsWithPassword("Friday Night"));
+
+        Result<Joined> result = service.join(alice.roomId(), "bob", false);
 
         assertRejected(result, RejectionCode.WRONG_PASSWORD);
-        assertThat(checkedHashes).containsExactly(PASSWORD_HASH);
         assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().members()).hasSize(1);
     }
 
@@ -183,45 +195,53 @@ class RoomServiceTest {
     void givenARoomWithAPassword_whenJoiningWithTheRightOne_thenJoined() {
         Caller.Player alice = runtime.createRoom(buildSettingsWithPassword("Friday Night"));
 
-        Result<Joined> result = service.join(alice.roomId(), "bob", PASSWORD_HASH::equals);
+        Result<Joined> result = service.join(alice.roomId(), "bob", true);
 
         assertThat(result).isInstanceOf(Result.Ok.class);
     }
 
     @Test
-    void givenARoomWithoutAPassword_whenJoining_thenThePasswordCheckNeverRuns() {
+    void givenARoomWithoutAPassword_whenJoiningWithNoMatchingPassword_thenJoined() {
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
 
-        Result<Joined> result = service.join(alice.roomId(), "bob", this::failIfChecked);
+        Result<Joined> result = service.join(alice.roomId(), "bob", false);
 
         assertThat(result).isInstanceOf(Result.Ok.class);
     }
 
     @Test
-    void givenNoSuchRoom_whenJoining_thenRoomNotFoundWithoutAPasswordCheck() {
-        Result<Joined> result = service.join("no-such-room", "bob", this::failIfChecked);
-
-        assertRejected(result, RejectionCode.ROOM_NOT_FOUND);
+    void givenNoSuchRoom_whenFindingItsPasswordHashOrJoining_thenRoomNotFound() {
+        assertRejected(service.findPasswordHash("no-such-room"), RejectionCode.ROOM_NOT_FOUND);
+        assertRejected(service.join("no-such-room", "bob", true), RejectionCode.ROOM_NOT_FOUND);
     }
 
     @Test
-    void givenAStartedGame_whenJoining_thenGameAlreadyStartedWithoutAPasswordCheck() {
+    void givenAStartedGame_whenFindingItsPasswordHashOrJoiningWithTheRightPassword_thenGameAlreadyStarted() {
         Caller.Player alice = runtime.createRoom(buildSettingsWithPassword("Friday Night"));
-        requireOk(service.join(alice.roomId(), "bob", PASSWORD_HASH::equals));
+        requireOk(service.join(alice.roomId(), "bob", true));
         requireOk(service.submit(alice.roomId(), alice, new RoomCommand.StartGame("alice")));
 
-        Result<Joined> result = service.join(alice.roomId(), "carol", this::failIfChecked);
-
-        assertRejected(result, RejectionCode.GAME_ALREADY_STARTED);
+        assertRejected(service.findPasswordHash(alice.roomId()), RejectionCode.GAME_ALREADY_STARTED);
+        assertRejected(service.join(alice.roomId(), "carol", true), RejectionCode.GAME_ALREADY_STARTED);
     }
 
     @Test
-    void givenALobbyPastItsInactivityDeadline_whenJoining_thenRoomExpiredAndTheLobbyClosesWithoutAPasswordCheck() {
+    void givenALobbyPastItsInactivityDeadline_whenFindingItsPasswordHash_thenRoomExpiredAndTheLobbyCloses() {
+        Caller.Player alice = runtime.createRoom(buildSettingsWithPassword("Friday Night"));
+        runtime.advance(LOBBY_INACTIVITY);
+
+        assertRejected(service.findPasswordHash(alice.roomId()), RejectionCode.ROOM_EXPIRED);
+        assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
+        assertThat(service.findRoomId("Friday Night")).isEmpty();
+    }
+
+    @Test
+    void givenALobbyPastItsInactivityDeadline_whenJoining_thenRoomExpiredAndTheLobbyCloses() {
         Caller.Player alice = runtime.createRoom(buildSettingsWithPassword("Friday Night"));
         runtime.advance(LOBBY_INACTIVITY);
         Caller.Player carol = runtime.createRoom("carol", buildSettings("Saturday"));
 
-        Result<Joined> result = service.join(alice.roomId(), "bob", this::failIfChecked);
+        Result<Joined> result = service.join(alice.roomId(), "bob", true);
 
         assertRejected(result, RejectionCode.ROOM_EXPIRED);
         assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
@@ -240,7 +260,7 @@ class RoomServiceTest {
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
         runtime.publisher().failSends();
 
-        Result<Joined> result = service.join(alice.roomId(), "bob", hash -> false);
+        Result<Joined> result = service.join(alice.roomId(), "bob", false);
 
         assertThat(result).isInstanceOf(Result.Ok.class);
         assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().members())
@@ -255,7 +275,7 @@ class RoomServiceTest {
         Caller.Player alice = configured.createRoom(buildSettings("Friday Night"));
         configured.advance(Duration.ofMillis(LOBBY_INACTIVITY_MS - 1));
 
-        assertThat(configured.service().join(alice.roomId(), "bob", hash -> false)).isInstanceOf(Result.Ok.class);
+        assertThat(configured.service().join(alice.roomId(), "bob", false)).isInstanceOf(Result.Ok.class);
     }
 
     @Test
@@ -264,7 +284,7 @@ class RoomServiceTest {
         Caller.Player alice = configured.createRoom(buildSettings("Friday Night"));
         configured.advance(Duration.ofMillis(LOBBY_INACTIVITY_MS));
 
-        assertRejected(configured.service().join(alice.roomId(), "bob", hash -> false), RejectionCode.ROOM_EXPIRED);
+        assertRejected(configured.service().join(alice.roomId(), "bob", false), RejectionCode.ROOM_EXPIRED);
     }
 
     @Test
@@ -357,9 +377,5 @@ class RoomServiceTest {
         GameTimingProperties game = new GameTimingProperties(21_000, 1_000, 31_000, 61_000, 4_100, 6_100, 901_000);
         RoomTimingProperties room = new RoomTimingProperties(DISCONNECT_GRACE_MS, LOBBY_INACTIVITY_MS);
         return new RuntimeConfiguration().roomTimings(game, room);
-    }
-
-    private boolean failIfChecked(String hash) {
-        throw new AssertionError("The password check ran.");
     }
 }
