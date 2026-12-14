@@ -15,7 +15,7 @@ Canonical architecture and domain invariants live in [docs/ai/PROJECT.md](docs/a
 ## Behavioral Tests
 
 - For bug fixes and game-rule changes, write a meaningful failing behavioral regression test first, confirm the intended failure, implement the fix, then confirm it passes.
-- Before a refactor, add characterization or regression coverage to the existing 1:1 `*Test` or related `*IT`, not a new file. When you extract logic, move its tests with it. Delete temporary differential or characterization scaffolding before committing.
+- Before a refactor, add characterization or regression coverage to the existing test file for that behaviour (see [Test Files](CODING_STANDARDS.md#test-files)), not a new file. When you extract logic into a package-private helper, its tests stay in the public class's test file; move them only when the logic becomes a new public class. Delete temporary differential or characterization scaffolding before committing.
 - Never weaken assertions, delete tests, or change acceptance criteria to claim completion.
 
 ## Git And Working Tree
@@ -26,10 +26,10 @@ Canonical architecture and domain invariants live in [docs/ai/PROJECT.md](docs/a
 
 ## Architecture And Domain Invariants
 
-- **Room coordination:** `RoomCoordinator` is the single concurrency boundary per room ([ADR-0011](docs/adr/0011-room-coordinator-single-boundary-concurrency.md)); follow the two-part room-lock rule in [docs/ai/PROJECT.md](docs/ai/PROJECT.md#room-game-and-concurrency-model) and add no independent module locks or transactions.
-- **Module ownership:** Internal lifecycle modules call their owners directly, not `GameLifecycleService` compatibility delegates. Avoid hand-progression/readiness dependency cycles.
-- **Durability:** Preserve `@DurableMutation` boundaries, injected-clock semantics, and `MEMORY_ONLY` runtime persistence-outage behavior ([docs/ai/PROJECT.md](docs/ai/PROJECT.md#durable-recovery), [ADR-0001](docs/adr/0001-encrypted-state-image-wal-with-spring-aop.md), [persistence operations](docs/persistence-operations.md)).
-- **Coding standards and logging:** Reviewers enforce [CODING_STANDARDS.md](CODING_STANDARDS.md) and [docs/ai/LOGGING.md](docs/ai/LOGGING.md).
+- **One way to change a room:** every create, join, command, read, socket event and timer goes through `com.pokergame.runtime.RoomService`, which takes the room lock once ([ADR-0007](docs/adr/0007-room-coordinator-single-boundary-concurrency.md)). Add no other locks, transactions or entry points; see [docs/ai/PROJECT.md](docs/ai/PROJECT.md#room-runtime-and-concurrency-model).
+- **Immutable room state:** `Room` and everything it holds are records; `Room.handle` returns a new `Room` or a refusal and never changes the one it is called on ([ADR-0008](docs/adr/0008-explicit-room-runtime-with-immutable-room-state.md)). Poker rules live only in `room`, which takes the time and a shuffled deck as arguments and uses no Spring, I/O, locks or logging.
+- **Durability:** `RoomStore.save` does the whole encrypted WAL write and never throws; keep injected-clock semantics and the save-retry policy ([docs/ai/PROJECT.md](docs/ai/PROJECT.md#durable-recovery), [ADR-0001](docs/adr/0001-encrypted-state-image-wal-with-spring-aop.md)).
+- **Coding standards and logging:** Reviewers enforce [CODING_STANDARDS.md](CODING_STANDARDS.md).
 
 ## Issue Tracker And Domain References
 
