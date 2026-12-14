@@ -9,13 +9,20 @@ import com.pokergame.room.DomainEvent;
 import com.pokergame.room.DomainEvent.MembershipEnded;
 import com.pokergame.room.DomainEvent.RoomClosed;
 import com.pokergame.room.Game;
+import com.pokergame.room.GameEnd;
+import com.pokergame.room.HandPayout;
 import com.pokergame.room.LobbyPhase;
 import com.pokergame.room.Outcome;
 import com.pokergame.room.Outcome.Applied;
+import com.pokergame.room.Player;
+import com.pokergame.room.PlayerAction;
 import com.pokergame.room.RejectionCode;
 import com.pokergame.room.Room;
 import com.pokergame.room.RoomCommand;
+import com.pokergame.room.RoomCommand.ClaimWin;
 import com.pokergame.room.RoomCommand.JoinRoom;
+import com.pokergame.room.RoomCommand.LeaveRoom;
+import com.pokergame.room.RoomCommand.PlayerActed;
 import com.pokergame.room.RoomCommand.PlayerCommand;
 import com.pokergame.room.RoomCommand.PlayerDisconnected;
 import com.pokergame.room.RoomCommand.PlayerReconnected;
@@ -24,6 +31,8 @@ import com.pokergame.room.RoomCommand.TimerFired;
 import com.pokergame.room.RoomSettings;
 import com.pokergame.room.RoomTimings;
 import com.pokergame.room.ScheduledEvent;
+import com.pokergame.room.ScheduledEventType;
+import com.pokergame.room.Stage;
 import com.pokergame.runtime.MdcUtils.MdcScope;
 import com.pokergame.runtime.RoomLocks.RoomLease;
 import com.pokergame.views.PrivatePlayerState;
@@ -64,6 +73,7 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
     // shutdown flag is set, and before the web server (DEFAULT_PHASE - 2048) and Spring's WebSocket handler
     // (phase 0) close the sessions, so their disconnects are ignored.
     private static final int LIFECYCLE_PHASE = SmartLifecycle.DEFAULT_PHASE - 1536;
+    private static final long SLOW_WAL_SAVE_THRESHOLD_MS = 100L;
 
     private final RoomLocks roomLocks;
     private final RoomStore store;
@@ -129,7 +139,9 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
                     }
                     case Applied applied -> commitChange(roomId, null, applied, now);
                 }
-                logger.info("Room created");
+                logger.info("Room created (name={}, maxPlayers={}, blinds={}/{}, buyIn={}, hasPassword={})",
+                        settings.roomName(), settings.maxPlayers(), settings.smallBlind(), settings.bigBlind(),
+                        settings.buyIn(), settings.passwordHash().isPresent());
                 return new Result.Ok<>(new CreatedRoom(roomId, membershipId));
             } finally {
                 if (!rooms.containsKey(roomId)) {
@@ -181,7 +193,8 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
         requireNonNull(roomId, "roomId must not be null");
         requireNonNull(playerName, "playerName must not be null");
         String membershipId = generateId();
-        try (RoomLease _ = roomLocks.acquire(roomId)) {
+        try (RoomLease _ = roomLocks.acquire(roomId);
+                MdcScope _ = MdcUtils.setContext(roomId, playerName, null)) {
             if (shuttingDown) {
                 throw new ServerShuttingDownException();
             }
@@ -418,6 +431,7 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
         if (recoveryFinished) {
             throw new IllegalStateException("The runtime cannot start again after it stops.");
         }
+        long startedNanos = System.nanoTime();
         Map<String, Room> loaded = store.loadAll();
         int quarantined = 0;
         for (Room room : loaded.values()) {
@@ -436,7 +450,8 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
         }
         recoveryFinished = true;
         running = true;
-        logger.info("Recovery finished: {} rooms loaded, {} quarantined", loaded.size(), quarantined);
+        long elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000L;
+        logger.info("Recovery finished: loaded={}, quarantined={}, ms={}", loaded.size(), quarantined, elapsedMs);
     }
 
     /**
@@ -498,6 +513,18 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
                     quarantineRoom(room, "Refused to restart: " + refused.code());
                     return false;
                 }
+                Room recovered = rooms.get(roomId);
+                if (recovered != null) {
+                    if (recovered.game().isPresent()) {
+                        Game game = recovered.game().get();
+                        logger.info("Recovered room (name={}, phase={}, members={}, hand={}, street={}, rev={})",
+                                recovered.config().settings().roomName(), recovered.phase(), recovered.members().size(),
+                                game.handNumber(), game.phase(), game.stateRevision());
+                    } else {
+                        logger.info("Recovered room (name={}, phase={}, members={})",
+                                recovered.config().settings().roomName(), recovered.phase(), recovered.members().size());
+                    }
+                }
                 return true;
             } catch (RuntimeException e) {
                 logger.error("The room failed to restart; quarantining it", e);
@@ -553,7 +580,7 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
         if (room == null) {
             store.delete(roomId);
         } else {
-            store.save(roomId, room);
+            saveRoom(roomId, room);
         }
     }
 
@@ -602,7 +629,7 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
             }
             case Applied applied -> {
                 Broadcasts broadcasts = commitChange(roomId, before, applied, now);
-                logger.debug("Command applied");
+                logAppliedTransition(before, applied.next(), command, applied.findRoomClosed().isPresent());
                 return new Result.Ok<>(broadcasts);
             }
         }
@@ -619,8 +646,12 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
                 if (room == null) {
                     return; // the room closed while this timer waited for the lock
                 }
+                String timerPlayer = resolveTimerPlayer(room, fired);
                 Instant now = clock.instant();
-                runCommand(roomId, room, new TimerFired(fired.type(), fired.playerName(), fired.timerVersion()), now);
+                try (MdcScope _ = MdcUtils.setContext(roomId, timerPlayer, null)) {
+                    runCommand(roomId, room, new TimerFired(fired.type(), fired.playerName(), fired.timerVersion()),
+                            now);
+                }
             } catch (RuntimeException e) {
                 logger.error("Timer {} failed", fired.type(), e);
             }
@@ -651,7 +682,7 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
                 releaseName(next);
             }
             forgetEndedMemberships(roomId, applied.events());
-            store.save(roomId, next);
+            saveRoom(roomId, next);
         }
         // A closed room wants no timers, so this stops them all.
         roomTimers.sync(roomId, List.copyOf(next.scheduledEvents().values()), fired -> runTimer(roomId, fired));
@@ -669,6 +700,114 @@ public class RoomService implements RecoveryStatus, SmartLifecycle {
                 connections.forgetMembership(roomId, ended.playerName(), ended.membershipId());
             }
         }
+    }
+
+    private void saveRoom(String roomId, Room room) {
+        long startedNanos = System.nanoTime();
+        store.save(roomId, room);
+        long elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000L;
+        if (elapsedMs > SLOW_WAL_SAVE_THRESHOLD_MS) {
+            logger.warn("Slow WAL save (ms={})", elapsedMs);
+        }
+    }
+
+    private void logAppliedTransition(Room before, Room next, RoomCommand command, boolean roomClosed) {
+        if (next.equals(before)) {
+            return;
+        }
+        switch (command) {
+            case JoinRoom _ -> logger.info("Player joined (members={})", next.members().size());
+            case LeaveRoom _ -> {
+                if (!roomClosed) {
+                    logger.info("Player left (members={})", next.members().size());
+                    if (!before.host().equals(next.host())) {
+                        logger.info("Host transferred (newHost={})", next.host());
+                    }
+                }
+            }
+            case PlayerDisconnected _ -> logger.info("Player disconnected (grace started)");
+            case PlayerReconnected _ -> logger.info("Player reconnected");
+            case ClaimWin _ -> logger.info("Win claimed");
+            case PlayerActed acted -> {
+                if (next.game().isPresent()) {
+                    Game game = next.game().get();
+                    if (acted.action() == PlayerAction.BET || acted.action() == PlayerAction.RAISE) {
+                        logger.info("Action {} {} (hand={}, phase={}, pot={}, rev={})", acted.action(),
+                                acted.amount(), game.handNumber(), game.phase(), game.pot(), game.stateRevision());
+                    } else {
+                        logger.info("Action {} (hand={}, phase={}, pot={}, rev={})", acted.action(),
+                                game.handNumber(), game.phase(), game.pot(), game.stateRevision());
+                    }
+                }
+            }
+            case TimerFired fired -> {
+                if (fired.type() == ScheduledEventType.AUTO_ADVANCE
+                        || fired.type() == ScheduledEventType.READY_OPEN) {
+                    logger.debug("Timer fired (type={})", fired.type());
+                } else if (fired.type() != ScheduledEventType.CLEANUP) {
+                    logger.info("Timer fired (type={})", fired.type());
+                }
+            }
+            default -> {
+                // StartGame and ServerRestarted are logged by game/recovery lifecycle messages below.
+            }
+        }
+        logGameTransition(before, next);
+    }
+
+    private void logGameTransition(Room before, Room next) {
+        if (next.game().isEmpty()) {
+            return;
+        }
+        Game nextGame = next.game().get();
+        Game beforeGame = before.game().orElse(null);
+        if (beforeGame == null) {
+            RoomSettings settings = next.config().settings();
+            logger.info("Game started (players={}, blinds={}/{}, buyIn={})", nextGame.players().size(),
+                    settings.smallBlind(), settings.bigBlind(), settings.buyIn());
+        } else if (nextGame.handNumber() > beforeGame.handNumber()) {
+            String dealer = nextGame.seating().dealer().orElse("none");
+            logger.info("Hand started (hand={}, players={}, dealer={})", nextGame.handNumber(),
+                    nextGame.activePlayers().size(), dealer);
+        }
+        boolean newlySettled = nextGame.lastHandPayout().isPresent()
+                && (beforeGame == null || beforeGame.lastHandPayout().isEmpty()
+                        || nextGame.handNumber() != beforeGame.handNumber());
+        if (newlySettled) {
+            HandPayout payout = nextGame.lastHandPayout().get();
+            logger.info("Hand settled (hand={}, showdown={}, winners={}, potWinnings={})", nextGame.handNumber(),
+                    payout.wentToShowdown(), payout.winners(), payout.potWinnings());
+        }
+        if (beforeGame != null) {
+            for (Player nextPlayer : nextGame.players()) {
+                if (!nextPlayer.out()) {
+                    continue;
+                }
+                Optional<Player> beforePlayer = beforeGame.player(nextPlayer.name());
+                if (beforePlayer.isPresent() && !beforePlayer.get().out()) {
+                    logger.info("Player eliminated (player={}, hand={})", nextPlayer.name(), nextGame.handNumber());
+                }
+            }
+        }
+        if (next.phase() == LobbyPhase.FINISHED && before.phase() != LobbyPhase.FINISHED
+                && nextGame.gameEnd().isPresent()) {
+            GameEnd end = nextGame.gameEnd().get();
+            String reason = end.reason().isPresent() ? end.reason().get().name() : "NONE";
+            String winner = end.winner().orElse("none");
+            logger.info("Game ended (reason={}, winner={}, forfeit={}, abandoned={}, hand={})", reason, winner,
+                    end.forfeit(), end.abandoned(), nextGame.handNumber());
+        }
+    }
+
+    private static String resolveTimerPlayer(Room room, ScheduledEvent fired) {
+        if (fired.playerName().isPresent()) {
+            return fired.playerName().get();
+        }
+        if (fired.type() == ScheduledEventType.TURN_TIMEOUT && room.game().isPresent()
+                && room.game().get().stage() instanceof Stage.TurnToAct(_, String turn)) {
+            return turn;
+        }
+        return null;
     }
 
     // The public state after a command. It reuses the view built for the broadcast;

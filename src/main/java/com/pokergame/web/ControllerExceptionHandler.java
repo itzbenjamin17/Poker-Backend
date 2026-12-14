@@ -20,8 +20,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
- * Maps every REST failure to a {@link ProblemDetail} ({@code application/problem+json}). Client mistakes and refusals
- * are logged at WARN, protocol noise from scanners at DEBUG, and unexpected failures once at ERROR.
+ * Maps every REST failure to a {@link ProblemDetail} ({@code application/problem+json}). Domain refusals already
+ * logged by the runtime are logged at DEBUG, client mistakes and rate limits at WARN, protocol noise from scanners at
+ * DEBUG, and unexpected failures once at ERROR.
  */
 @RestControllerAdvice
 public class ControllerExceptionHandler {
@@ -30,7 +31,7 @@ public class ControllerExceptionHandler {
     /** Answers a refusal the controller already turned into a status and detail. */
     @ExceptionHandler(ErrorResponseException.class)
     public ResponseEntity<ProblemDetail> handleRefusal(ErrorResponseException ex) {
-        logger.warn("Request refused: {}", ex.getBody().getDetail());
+        logger.debug("Request refused: {}", ex.getBody().getDetail());
         return ResponseEntity.status(ex.getStatusCode())
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .body(ex.getBody());

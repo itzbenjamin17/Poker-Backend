@@ -6,8 +6,6 @@ import com.pokergame.runtime.RoomService;
 import com.pokergame.views.PrivatePlayerState;
 import com.pokergame.views.PublicGameStateResponse;
 import java.util.Optional;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,7 +22,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/game")
 public class GameController {
-    private static final Logger logger = LoggerFactory.getLogger(GameController.class);
     private static final String WRONG_GAME = "Token is not valid for this game.";
 
     private final RoomService roomService;
@@ -80,7 +77,6 @@ public class GameController {
             case Result.Refused<Optional<PublicGameStateResponse>> refused ->
                     throw RefusalResponses.toException(refused);
             case Result.Ok<Optional<PublicGameStateResponse>> ok -> {
-                logger.info("Win claimed");
                 // A claimed win finishes the game but keeps the room for its review, so the state is always there.
                 yield ResponseEntity.ok(ok.value().orElseThrow());
             }

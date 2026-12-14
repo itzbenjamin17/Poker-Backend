@@ -59,7 +59,6 @@ public class RoomController {
      */
     @PostMapping("/create")
     public ResponseEntity<TokenResponse> createRoom(@Valid @RequestBody CreateRoomRequest createRequest) {
-        logger.info("Creating a room: {}", createRequest);
         // Bean Validation has already refused control, format and HTML characters; only the spaces go.
         String roomName = createRequest.roomName().trim();
         String hostName = createRequest.playerName().trim();
@@ -89,11 +88,11 @@ public class RoomController {
     @PostMapping("/join")
     public ResponseEntity<TokenResponse> joinRoom(@Valid @RequestBody JoinRoomRequest joinRequest,
             HttpServletRequest request) {
-        logger.info("Player {} asks to join room {}", joinRequest.playerName(), joinRequest.roomName());
         String roomName = joinRequest.roomName().trim();
         String playerName = joinRequest.playerName().trim();
         Optional<String> roomId = roomService.findRoomId(roomName);
         if (roomId.isEmpty()) {
+            logger.info("Join refused: ROOM_NOT_FOUND (roomName={}, player={})", roomName, playerName);
             Result.Refused<Joined> noRoom = new Result.Refused<>(RejectionCode.ROOM_NOT_FOUND, "Room not found");
             throw RefusalResponses.toJoinException(noRoom);
         }
@@ -119,7 +118,6 @@ public class RoomController {
             }
             case Result.Ok<Joined> ok -> {
                 String token = jwtService.generateToken(playerName, roomId.get(), ok.value().membershipId());
-                logger.info("Player {} joined room {}", playerName, roomId.get());
                 return ResponseEntity.ok(new TokenResponse(token, roomId.get(), playerName));
             }
         }
@@ -159,7 +157,6 @@ public class RoomController {
         if (result instanceof Result.Refused<Optional<PublicGameStateResponse>> refused) {
             throw RefusalResponses.toException(refused);
         }
-        logger.info("Game started");
         return ResponseEntity.noContent().build();
     }
 }
