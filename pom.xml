@@ -161,6 +161,7 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <argLine>-XX:+EnableDynamicAgentLoading</argLine>
+                    <forkedProcessTimeoutInSeconds>600</forkedProcessTimeoutInSeconds>
                     <excludedGroups>integration,e2e</excludedGroups>
                     <includes>
                         <include>**/*Test.java</include>
@@ -184,6 +185,7 @@
                 </executions>
                 <configuration>
                     <argLine>-XX:+EnableDynamicAgentLoading</argLine>
+                    <forkedProcessTimeoutInSeconds>600</forkedProcessTimeoutInSeconds>
                     <includes>
                         <include>**/*IT.java</include>
                         <include>**/*E2E.java</include>

@@ -560,7 +560,12 @@ final class PokerTestClient implements AutoCloseable {
     @Override
     public void close() {
         stompClient.close();
-        httpClient.close();
+        httpClient.shutdownNow();
+        try {
+            httpClient.awaitTermination(Duration.ofSeconds(5));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private HttpResult postJsonRaw(String path, Map<String, Object> body) {

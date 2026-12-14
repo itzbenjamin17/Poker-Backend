@@ -112,6 +112,7 @@ final class StompTestClient implements AutoCloseable {
     public void close() {
         for (StompConnection connection : openConnections) {
             connection.close();
+            connection.abort();
         }
         openConnections.clear();
     }
@@ -328,6 +329,15 @@ final class StompTestClient implements AutoCloseable {
             } catch (Exception ignored) {
                 socket.abort();
             }
+        }
+
+        /** Forcefully releases the underlying WebSocket transport during client teardown. */
+        void abort() {
+            WebSocket socket = this.webSocket;
+            if (socket != null) {
+                socket.abort();
+            }
+            closed.set(true);
         }
 
         private void sendConnect(String token) {
