@@ -13,8 +13,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.net.http.WebSocket;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -23,32 +21,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
-import org.awaitility.Awaitility;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.messaging.Message;
-import org.springframework.messaging.simp.stomp.StompCommand;
-import org.springframework.messaging.simp.stomp.StompDecoder;
-import org.springframework.messaging.simp.stomp.StompEncoder;
-import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
-import org.springframework.util.MimeTypeUtils;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Black-box HTTP and raw-frame STOMP client for end-to-end tests.
+ * Black-box HTTP client and STOMP coordinator for end-to-end tests.
  */
 final class PokerTestClient implements AutoCloseable {
 
     static final String PRIVATE_QUEUE = "/user/queue/private";
 
-    private static final String FRONTEND_ORIGIN = "http://localhost:5173";
     private static final int MAX_ROOM_NAME_LENGTH = 50;
     private static final int ROOM_SUFFIX_LENGTH = 12;
     private static final ObjectMapper SHARED_MAPPER = new ObjectMapper();
@@ -57,7 +42,7 @@ final class PokerTestClient implements AutoCloseable {
     private final Duration timeout;
     private final String baseUrl;
     private final HttpClient httpClient;
-    private final List<StompConnection> openConnections = new CopyOnWriteArrayList<>();
+    private final StompTestClient stompClient;
 
     /**
      * Creates a test client bound to the given local server port and request timeout.
@@ -74,6 +59,7 @@ final class PokerTestClient implements AutoCloseable {
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(timeout)
                 .build();
+        this.stompClient = new StompTestClient(httpClient, port, timeout);
     }
 
     /**
@@ -308,12 +294,10 @@ final class PokerTestClient implements AutoCloseable {
      *
      * @param roomId room identifier
      * @param token  member bearer token
-     * @return {@code 204}
      */
-    int leaveRoom(String roomId, String token) {
+    void leaveRoom(String roomId, String token) {
         HttpResult result = leaveRoomRaw(roomId, token);
         assertThat(result.statusCode()).isEqualTo(204);
-        return result.statusCode();
     }
 
     /**
@@ -529,7 +513,9 @@ final class PokerTestClient implements AutoCloseable {
             socket.getOutputStream().flush();
             String statusLine = response.readLine();
             assertThat(statusLine).as("WebSocket handshake status line").isNotBlank();
-            return Integer.parseInt(statusLine.split(" ")[1]);
+            String[] parts = statusLine.split(" ");
+            assertThat(parts.length).as("Malformed HTTP status line: '%s'", statusLine).isGreaterThanOrEqualTo(2);
+            return Integer.parseInt(parts[1]);
         } catch (IOException ex) {
             throw new IllegalStateException("WebSocket handshake failed for origin " + origin, ex);
         }
@@ -541,70 +527,39 @@ final class PokerTestClient implements AutoCloseable {
      * @param token player bearer token
      * @return connected STOMP session tracked for teardown
      */
-    StompConnection connect(String token) {
+    StompTestClient.StompConnection connect(String token) {
         return connect(token, null);
     }
 
     /**
      * Opens a raw WebSocket STOMP connection, delivers inbound frames to {@code frameListener},
      * sends {@code CONNECT}, and awaits {@code CONNECTED}.
-     *
-     * @param token         player bearer token
-     * @param frameListener optional callback invoked for every non-heartbeat server frame
-     * @return connected STOMP session tracked for teardown
      */
-    StompConnection connect(String token, Consumer<StompFrame> frameListener) {
-        StompConnection connection = StompConnection.open(
-                httpClient, port, timeout, token, frameListener);
-        openConnections.add(connection);
-        Awaitility.await().atMost(timeout).until(() ->
-                !connection.framesOf(StompCommand.CONNECTED).isEmpty()
-                        || !connection.framesOf(StompCommand.ERROR).isEmpty()
-                        || connection.isClosed());
-        assertThat(connection.framesOf(StompCommand.ERROR))
-                .as("STOMP CONNECT must not receive an ERROR frame")
-                .isEmpty();
-        assertThat(connection.framesOf(StompCommand.CONNECTED))
-                .as("STOMP CONNECT must receive CONNECTED")
-                .isNotEmpty();
-        return connection;
+    StompTestClient.StompConnection connect(String token, Consumer<StompTestClient.StompFrame> frameListener) {
+        return stompClient.connect(token, frameListener);
     }
 
     /**
-     * Opens a raw WebSocket STOMP connection, sends {@code CONNECT} (omitting {@code Authorization}
-     * when {@code token == null}), allows expected {@code ERROR} frames without failing teardown,
-     * and returns immediately without waiting for {@code CONNECTED}.
-     *
-     * @param token optional bearer token, or {@code null} to omit the header
-     * @return raw STOMP session tracked for teardown
+     * Opens a raw WebSocket STOMP connection expecting teardown/auth errors without waiting for {@code CONNECTED}.
      */
-    StompConnection connectRaw(String token) {
-        StompConnection connection = StompConnection.open(httpClient, port, timeout, token, null, true);
-        openConnections.add(connection);
-        return connection;
+    StompTestClient.StompConnection connectRaw(String token) {
+        return stompClient.connectRaw(token);
     }
 
-    /**
-     * Returns all unexpected STOMP {@code ERROR} frames and transport errors recorded across open
-     * or previously opened connections prior to intentional teardown.
-     *
-     * @return copy of recorded unexpected errors
-     */
+    /** Returns all unexpected STOMP {@code ERROR} frames and transport errors recorded across open connections. */
     List<String> unexpectedErrors() {
-        return openConnections.stream()
-                .flatMap(conn -> conn.unexpectedErrors().stream())
-                .toList();
+        return stompClient.unexpectedErrors();
     }
 
-    /**
-     * Closes all open STOMP connections and shuts down the underlying HTTP client.
-     */
+    /** Records an unexpected client-side STOMP payload or protocol error. */
+    void recordUnexpectedError(String message) {
+        stompClient.recordUnexpectedError(message);
+    }
+
+    /** Closes all open STOMP connections and shuts down the underlying HTTP client. */
     @Override
     public void close() {
-        for (StompConnection connection : openConnections) {
-            connection.close();
-        }
-        openConnections.clear();
+        stompClient.close();
         httpClient.close();
     }
 
@@ -691,17 +646,6 @@ final class PokerTestClient implements AutoCloseable {
     record HttpResult(int statusCode, String contentType, String body, HttpHeaders headers) {
 
         /**
-         * Creates an HTTP result without response headers.
-         *
-         * @param statusCode  HTTP status code
-         * @param contentType response {@code Content-Type} header, or {@code null} when absent
-         * @param body        UTF-8 response body
-         */
-        HttpResult(int statusCode, String contentType, String body) {
-            this(statusCode, contentType, body, null);
-        }
-
-        /**
          * Returns the first value of the named HTTP response header if present.
          *
          * @param name header name (case-insensitive)
@@ -735,345 +679,6 @@ final class PokerTestClient implements AutoCloseable {
             assertThat(problem.path("status").asInt()).isEqualTo(expectedStatus.value());
             assertThat(problem.path("title").asString()).isEqualTo(expectedStatus.getReasonPhrase());
             assertThat(problem.path("detail").asString()).isEqualTo(expectedDetail);
-        }
-    }
-
-    /**
-     * Decoded STOMP wire frame received by {@link StompConnection}.
-     *
-     * @param command STOMP frame command
-     * @param headers decoded STOMP headers
-     * @param body    UTF-8 frame payload
-     */
-    record StompFrame(StompCommand command, StompHeaderAccessor headers, String body) {
-    }
-
-    /**
-     * Raw WebSocket STOMP session that records every server frame without deduplicating receipts.
-     */
-    static final class StompConnection {
-
-        private static final byte[] EMPTY_PAYLOAD = new byte[0];
-
-        private final Duration timeout;
-        private final Consumer<StompFrame> frameListener;
-        private final StompEncoder encoder = new StompEncoder();
-        private final StompDecoder decoder = new StompDecoder();
-        private final List<StompFrame> frames = new CopyOnWriteArrayList<>();
-        private final List<Throwable> transportErrors = new CopyOnWriteArrayList<>();
-        private final List<String> unexpectedErrors = new CopyOnWriteArrayList<>();
-        private final AtomicBoolean closed = new AtomicBoolean();
-        private final AtomicBoolean closing = new AtomicBoolean();
-        private final AtomicBoolean allowExpectedError = new AtomicBoolean();
-        private final Object sendLock = new Object();
-        private final StringBuilder textBuffer = new StringBuilder();
-        private volatile WebSocket webSocket;
-
-        private StompConnection(Duration timeout, Consumer<StompFrame> frameListener) {
-            this.timeout = timeout;
-            this.frameListener = frameListener;
-        }
-
-        private static StompConnection open(
-                HttpClient httpClient,
-                int port,
-                Duration timeout,
-                String token,
-                Consumer<StompFrame> frameListener) {
-            return open(httpClient, port, timeout, token, frameListener, false);
-        }
-
-        private static StompConnection open(
-                HttpClient httpClient,
-                int port,
-                Duration timeout,
-                String token,
-                Consumer<StompFrame> frameListener,
-                boolean expectedError) {
-            StompConnection conn = new StompConnection(timeout, frameListener);
-            if (expectedError) {
-                conn.allowExpectedError();
-            }
-            URI uri = URI.create("ws://localhost:" + port + "/ws");
-            try {
-                conn.webSocket = httpClient.newWebSocketBuilder()
-                        .header("Origin", FRONTEND_ORIGIN)
-                        .connectTimeout(timeout)
-                        .buildAsync(uri, conn.new Listener())
-                        .get(timeout.toSeconds(), TimeUnit.SECONDS);
-                conn.sendConnect(token);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                conn.close();
-                throw new IllegalStateException("Interrupted while connecting WebSocket to " + uri, ex);
-            } catch (Exception ex) {
-                conn.close();
-                throw new IllegalStateException("Failed to open WebSocket connection to " + uri, ex);
-            }
-            return conn;
-        }
-
-        /**
-         * Configures this session so subsequent STOMP {@code ERROR} frames and close-time transport
-         * errors are treated as expected and excluded from {@link #unexpectedErrors()}.
-         */
-        void allowExpectedError() {
-            allowExpectedError.set(true);
-        }
-
-        /**
-         * Sends a {@code SUBSCRIBE} frame with an optional {@code receipt} header.
-         *
-         * @param subscriptionId STOMP subscription {@code id} header
-         * @param destination    target destination
-         * @param receiptId      optional {@code receipt} header value, or {@code null} to omit
-         */
-        void subscribe(String subscriptionId, String destination, String receiptId) {
-            StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SUBSCRIBE);
-            accessor.setSubscriptionId(subscriptionId);
-            accessor.setDestination(destination);
-            if (receiptId != null) {
-                accessor.setReceipt(receiptId);
-            }
-            sendFrame(accessor, EMPTY_PAYLOAD);
-        }
-
-        /**
-         * Sends a {@code SUBSCRIBE} frame with a required {@code receipt} header and waits until the
-         * server confirms the subscription with exactly one matching {@code RECEIPT}.
-         *
-         * @param subscriptionId STOMP subscription {@code id} header
-         * @param destination    target destination
-         * @param receiptId      non-null {@code receipt} header value
-         */
-        void subscribeAndAwaitReceipt(String subscriptionId, String destination, String receiptId) {
-            requireNonNull(receiptId, "receiptId must not be null");
-            subscribe(subscriptionId, destination, receiptId);
-            Awaitility.await().atMost(timeout).until(() ->
-                    !receiptsFor(receiptId).isEmpty()
-                            || !framesOf(StompCommand.ERROR).isEmpty()
-                            || isClosed());
-            assertThat(framesOf(StompCommand.ERROR))
-                    .as("SUBSCRIBE to %s must not receive ERROR", destination)
-                    .isEmpty();
-            assertThat(receiptsFor(receiptId))
-                    .as("SUBSCRIBE to %s must receive exactly one RECEIPT", destination)
-                    .hasSize(1);
-        }
-
-        /**
-         * Sends an empty-payload {@code SEND} frame to {@code destination}.
-         *
-         * @param destination target STOMP destination
-         */
-        void send(String destination) {
-            StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SEND);
-            accessor.setDestination(destination);
-            accessor.setContentType(MimeTypeUtils.APPLICATION_JSON);
-            sendFrame(accessor, EMPTY_PAYLOAD);
-        }
-
-        /**
-         * Sends a JSON-serialized {@code SEND} frame to {@code destination}.
-         *
-         * @param destination target STOMP destination
-         * @param body        JSON-serializable payload
-         */
-        void sendJson(String destination, Object body) {
-            sendRawJson(destination, SHARED_MAPPER.writeValueAsString(body));
-        }
-
-        /**
-         * Sends a raw JSON string {@code SEND} frame to {@code destination}.
-         *
-         * @param destination target STOMP destination
-         * @param rawJson     raw UTF-8 JSON payload
-         */
-        void sendRawJson(String destination, String rawJson) {
-            StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SEND);
-            accessor.setDestination(destination);
-            accessor.setContentType(MimeTypeUtils.APPLICATION_JSON);
-            byte[] payload = rawJson.getBytes(StandardCharsets.UTF_8);
-            sendFrame(accessor, payload);
-        }
-
-        /**
-         * Waits until the server sends a STOMP {@code ERROR} frame and closes the WebSocket session.
-         *
-         * @return the first received {@code ERROR} frame
-         */
-        StompFrame awaitClosedWithError() {
-            Awaitility.await().atMost(timeout).until(() ->
-                    isClosed() && !framesOf(StompCommand.ERROR).isEmpty());
-            List<StompFrame> errors = framesOf(StompCommand.ERROR);
-            assertThat(errors).isNotEmpty();
-            assertThat(errors.getFirst().headers().getMessage()).isNotBlank();
-            return errors.getFirst();
-        }
-
-        /**
-         * Returns all received frames matching {@code command}.
-         *
-         * @param command STOMP command to filter by
-         * @return matching frames in arrival order
-         */
-        List<StompFrame> framesOf(StompCommand command) {
-            return frames.stream()
-                    .filter(frame -> command.equals(frame.command()))
-                    .toList();
-        }
-
-        /**
-         * Returns all received {@code RECEIPT} frames matching {@code receiptId}.
-         *
-         * @param receiptId expected {@code receipt-id} header
-         * @return matching receipt frames in arrival order
-         */
-        List<StompFrame> receiptsFor(String receiptId) {
-            return framesOf(StompCommand.RECEIPT).stream()
-                    .filter(frame -> receiptId.equals(frame.headers().getReceiptId()))
-                    .toList();
-        }
-
-        /**
-         * Reports whether a {@code MESSAGE} frame for {@code destination} has JSON matching {@code matcher}.
-         *
-         * @param destination expected {@code destination} header
-         * @param matcher     JSON payload predicate
-         * @return {@code true} when a matching message has been received
-         */
-        boolean hasMessage(String destination, Predicate<JsonNode> matcher) {
-            for (StompFrame frame : frames) {
-                if (!StompCommand.MESSAGE.equals(frame.command())) {
-                    continue;
-                }
-                if (!destination.equals(frame.headers().getDestination())) {
-                    continue;
-                }
-                Optional<JsonNode> parsed = parseJson(frame.body());
-                if (parsed.isPresent() && matcher.test(parsed.get())) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        boolean isClosed() {
-            return closed.get();
-        }
-
-        List<Throwable> transportErrors() {
-            return List.copyOf(transportErrors);
-        }
-
-        List<String> unexpectedErrors() {
-            return List.copyOf(unexpectedErrors);
-        }
-
-        /**
-         * Sends a best-effort STOMP {@code DISCONNECT} and closes the WebSocket.
-         */
-        void close() {
-            if (!closing.compareAndSet(false, true)) {
-                return;
-            }
-            WebSocket socket = this.webSocket;
-            if (socket == null || closed.get()) {
-                return;
-            }
-            try {
-                StompHeaderAccessor disconnect = StompHeaderAccessor.create(StompCommand.DISCONNECT);
-                sendFrame(disconnect, EMPTY_PAYLOAD);
-            } catch (RuntimeException ignored) {
-                // Best-effort DISCONNECT during teardown.
-            }
-            try {
-                socket.sendClose(WebSocket.NORMAL_CLOSURE, "")
-                        .get(2, TimeUnit.SECONDS);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-                socket.abort();
-            } catch (Exception ignored) {
-                socket.abort();
-            }
-        }
-
-        private void sendConnect(String token) {
-            StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.CONNECT);
-            accessor.setAcceptVersion("1.2");
-            if (token != null) {
-                accessor.setNativeHeader("Authorization", "Bearer " + token);
-            }
-            sendFrame(accessor, EMPTY_PAYLOAD);
-        }
-
-        private void sendFrame(StompHeaderAccessor accessor, byte[] payload) {
-            byte[] encoded = encoder.encode(accessor.getMessageHeaders(), payload);
-            String frameText = new String(encoded, StandardCharsets.UTF_8);
-            synchronized (sendLock) {
-                try {
-                    webSocket.sendText(frameText, true).get(timeout.toSeconds(), TimeUnit.SECONDS);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while sending STOMP frame " + accessor.getCommand(), ex);
-                } catch (Exception ex) {
-                    throw new IllegalStateException("Failed to send STOMP frame " + accessor.getCommand(), ex);
-                }
-            }
-        }
-
-        private final class Listener implements WebSocket.Listener {
-
-            @Override
-            public void onOpen(WebSocket socket) {
-                socket.request(1);
-            }
-
-            @Override
-            public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
-                textBuffer.append(data);
-                if (last) {
-                    String payload = textBuffer.toString();
-                    textBuffer.setLength(0);
-                    ByteBuffer buffer = ByteBuffer.wrap(payload.getBytes(StandardCharsets.UTF_8));
-                    List<Message<byte[]>> decoded = decoder.decode(buffer);
-                    for (Message<byte[]> msg : decoded) {
-                        StompHeaderAccessor accessor = StompHeaderAccessor.wrap(msg);
-                        if (accessor.isHeartbeat() || accessor.getCommand() == null) {
-                            continue;
-                        }
-                        String body = new String(msg.getPayload(), StandardCharsets.UTF_8);
-                        StompFrame frame = new StompFrame(accessor.getCommand(), accessor, body);
-                        frames.add(frame);
-                        if (StompCommand.ERROR.equals(frame.command())
-                                && !closing.get()
-                                && !allowExpectedError.get()) {
-                            unexpectedErrors.add("STOMP ERROR frame: "
-                                    + accessor.getMessage() + " body=" + body);
-                        }
-                        if (frameListener != null) {
-                            frameListener.accept(frame);
-                        }
-                    }
-                }
-                socket.request(1);
-                return null;
-            }
-
-            @Override
-            public CompletionStage<?> onClose(WebSocket socket, int statusCode, String reason) {
-                closed.set(true);
-                return null;
-            }
-
-            @Override
-            public void onError(WebSocket socket, Throwable error) {
-                if (!closing.get() && !allowExpectedError.get()) {
-                    transportErrors.add(error);
-                    unexpectedErrors.add("WebSocket transport error: " + error);
-                }
-                closed.set(true);
-            }
         }
     }
 }

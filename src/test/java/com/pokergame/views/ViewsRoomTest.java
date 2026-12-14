@@ -79,11 +79,13 @@ class ViewsRoomTest {
 
     @Test
     void givenHostChange_whenBuildingRoomView_thenTheHostFlagFollowsTheRoom() {
-        Room room = ViewsTestData.handle(buildLobbyOf("bob"), new RoomCommand.LeaveRoom("bob"));
+        Room started = buildStartedGame(deck(""), "bob", "carol");
+        Room disconnected = ViewsTestData.handle(started, new RoomCommand.PlayerDisconnected("bob"));
+        Room left = ViewsTestData.handle(disconnected, new RoomCommand.LeaveRoom("alice"));
 
-        RoomDataResponse view = Views.roomView(room, LATER);
+        RoomDataResponse view = Views.roomView(left, LATER);
 
-        assertThat(view.players()).containsExactly(new RoomPlayer("alice", true));
+        assertThat(view.players()).containsExactly(new RoomPlayer("bob", false), new RoomPlayer("carol", true));
     }
 
     @Test

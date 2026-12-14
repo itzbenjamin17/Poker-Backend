@@ -1,12 +1,9 @@
 package com.pokergame.persistence;
 
 import static com.pokergame.persistence.PersistenceTestData.buildLobby;
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.pokergame.persistence.PersistenceTestData.WalFile;
 import com.pokergame.room.Game;
@@ -15,6 +12,7 @@ import com.pokergame.room.ReadyGateState;
 import com.pokergame.room.Room;
 import com.pokergame.room.Stage;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -80,13 +78,17 @@ class EncryptedWalStoreIT {
         saved.put("room-waiting", PersistenceTestData.buildWaitingForPlayers("room-waiting"));
         saved.put("room-forfeit", PersistenceTestData.buildForfeitedGame("room-forfeit"));
         saved.put("room-abandoned", PersistenceTestData.buildAbandonedGame("room-abandoned"));
+        saved.put("room-chip-win", PersistenceTestData.buildChipLeaderWin("room-chip-win"));
+        saved.put("room-refund", PersistenceTestData.buildRefundedShowdown("room-refund"));
         assertEveryRecordAndOptionalIsFilled(saved);
         EncryptedWalStore writer = openStore(directory);
         saved.forEach(writer::save);
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(saved, loaded);
+        assertThat(loaded).isEqualTo(saved);
+        assertThat(new ArrayList<>(loaded.keySet())).isEqualTo(saved.keySet().stream().sorted().toList());
+        assertThatThrownBy(() -> loaded.put("extra", buildLobby("extra"))).isInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test
@@ -95,7 +97,7 @@ class EncryptedWalStoreIT {
 
         store.save("room-healthy", buildLobby("room-healthy"));
 
-        assertTrue(store.unsavedRoomIds().isEmpty());
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
     }
 
     @Test
@@ -106,7 +108,7 @@ class EncryptedWalStoreIT {
         writer.save("room-twice", buildLobby("room-twice"));
         writer.save("room-twice", second);
 
-        assertEquals(Map.of("room-twice", second), openStore(directory).loadAll());
+        assertThat(openStore(directory).loadAll()).isEqualTo(Map.of("room-twice", second));
     }
 
     @Test
@@ -115,8 +117,8 @@ class EncryptedWalStoreIT {
 
         String walBytes = Files.readString(directory.resolve("room-secret.wal"), StandardCharsets.ISO_8859_1);
 
-        assertFalse(walBytes.contains(PersistenceTestData.PASSWORD_HASH));
-        assertFalse(walBytes.contains("holeCards"));
+        assertThat(walBytes.contains(PersistenceTestData.PASSWORD_HASH)).isFalse();
+        assertThat(walBytes.contains("holeCards")).isFalse();
     }
 
     @Test
@@ -128,7 +130,7 @@ class EncryptedWalStoreIT {
 
         store.save("room-again", revived);
 
-        assertEquals(Map.of("room-again", revived), openStore(directory).loadAll());
+        assertThat(openStore(directory).loadAll()).isEqualTo(Map.of("room-again", revived));
     }
 
     @Test
@@ -143,17 +145,18 @@ class EncryptedWalStoreIT {
             List<Future<?>> futures = new ArrayList<>();
             for (int i = 0; i < roomCount; i++) {
                 String roomId = "concurrent-room-" + i;
-                expected.put(roomId, buildLobby(roomId, "bob", "carol"));
+                Room finalState = buildLobby(roomId, "bob", "carol");
+                expected.put(roomId, finalState);
                 futures.add(executor.submit(() -> {
                     ready.countDown();
-                    assertTrue(start.await(5, TimeUnit.SECONDS));
+                    assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
                     store.save(roomId, buildLobby(roomId));
                     store.save(roomId, buildLobby(roomId, "bob"));
-                    store.save(roomId, expected.get(roomId));
+                    store.save(roomId, finalState);
                     return null;
                 }));
             }
-            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
             start.countDown();
             for (Future<?> future : futures) {
                 future.get(10, TimeUnit.SECONDS);
@@ -161,7 +164,7 @@ class EncryptedWalStoreIT {
         }
 
         EncryptedWalStore restarted = openStore(directory);
-        assertEquals(expected, restarted.loadAll());
+        assertThat(restarted.loadAll()).isEqualTo(expected);
     }
 
     @ParameterizedTest
@@ -171,7 +174,7 @@ class EncryptedWalStoreIT {
         EncryptedWalStore store = openStore(directory);
         Room room = buildLobby("room-path");
 
-        assertThrows(PersistenceException.class, () -> store.save(roomId, room));
+        assertThatThrownBy(() -> store.save(roomId, room)).isInstanceOf(PersistenceException.class);
     }
 
     @ParameterizedTest
@@ -180,7 +183,7 @@ class EncryptedWalStoreIT {
     void givenInvalidRoomId_whenDeleted_thenPersistenceExceptionIsThrown(String roomId) {
         EncryptedWalStore store = openStore(directory);
 
-        assertThrows(PersistenceException.class, () -> store.delete(roomId));
+        assertThatThrownBy(() -> store.delete(roomId)).isInstanceOf(PersistenceException.class);
     }
 
     @ParameterizedTest
@@ -189,14 +192,14 @@ class EncryptedWalStoreIT {
     void givenInvalidRoomId_whenQuarantined_thenPersistenceExceptionIsThrown(String roomId) {
         EncryptedWalStore store = openStore(directory);
 
-        assertThrows(PersistenceException.class, () -> store.quarantine(roomId, "traversal"));
+        assertThatThrownBy(() -> store.quarantine(roomId, "traversal")).isInstanceOf(PersistenceException.class);
     }
 
     @Test
     void givenNullRoom_whenSaved_thenNullPointerExceptionIsThrown() {
         EncryptedWalStore store = openStore(directory);
 
-        assertThrows(NullPointerException.class, () -> store.save("room-null", null));
+        assertThatThrownBy(() -> store.save("room-null", null)).isInstanceOf(NullPointerException.class);
     }
 
     // ---- the file format ----
@@ -207,9 +210,11 @@ class EncryptedWalStoreIT {
 
         List<WalFile.Record> records = walFile.read(directory.resolve("room-format.wal"));
 
-        assertEquals(List.of(1L), records.stream().map(WalFile.Record::sequence).toList());
-        assertEquals(List.of(WalFile.COMMIT), records.stream().map(WalFile.Record::type).toList());
-        assertTrue(new String(records.get(0).payload(), StandardCharsets.UTF_8).contains("\"room-format\""));
+        assertThat(records.stream().map(WalFile.Record::sequence).toList()).isEqualTo(List.of(1L));
+        assertThat(records.stream().map(WalFile.Record::type).toList()).isEqualTo(List.of(WalFile.COMMIT));
+        assertThat(records.get(0).roomId()).isEqualTo("room-format");
+        assertThat(records.get(0).keyId()).isEqualTo("current");
+        assertThat(new String(records.get(0).payload(), StandardCharsets.UTF_8).contains("\"room-format\"")).isTrue();
     }
 
     @Test
@@ -220,7 +225,7 @@ class EncryptedWalStoreIT {
 
         List<WalFile.Record> records = walFile.read(directory.resolve("room-format.wal"));
 
-        assertEquals(List.of(1L, 2L), records.stream().map(WalFile.Record::sequence).toList());
+        assertThat(records.stream().map(WalFile.Record::sequence).toList()).isEqualTo(List.of(1L, 2L));
     }
 
     @Test
@@ -234,7 +239,7 @@ class EncryptedWalStoreIT {
         store.save("room-resume", buildLobby("room-resume", "bob", "carol"));
 
         List<WalFile.Record> records = walFile.read(directory.resolve("room-resume.wal"));
-        assertEquals(List.of(1L, 2L), records.stream().map(WalFile.Record::sequence).toList());
+        assertThat(records.stream().map(WalFile.Record::sequence).toList()).isEqualTo(List.of(1L, 2L));
     }
 
     // ---- damage to a room's file ----
@@ -250,7 +255,7 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(Map.of("room-prepared", saved), loaded);
+        assertThat(loaded).isEqualTo(Map.of("room-prepared", saved));
     }
 
     @ParameterizedTest
@@ -278,9 +283,9 @@ class EncryptedWalStoreIT {
 
         cold.save("room-cold", next);
 
-        assertTrue(cold.unsavedRoomIds().isEmpty());
-        assertEquals(Map.of("room-cold", next), openStore(directory).loadAll());
-        assertEquals(1, WalFile.findFrameStarts(Files.readAllBytes(wal)).size());
+        assertThat(cold.unsavedRoomIds().isEmpty()).isTrue();
+        assertThat(openStore(directory).loadAll()).isEqualTo(Map.of("room-cold", next));
+        assertThat(WalFile.findFrameStarts(Files.readAllBytes(wal)).size()).isEqualTo(1);
     }
 
     @Test
@@ -293,9 +298,9 @@ class EncryptedWalStoreIT {
 
         restarted.save(roomId, next);
 
-        assertTrue(restarted.unsavedRoomIds().isEmpty());
-        assertEquals(Map.of(roomId, next), openStore(directory).loadAll());
-        assertEquals(1, WalFile.findFrameStarts(Files.readAllBytes(directory.resolve(roomId + ".wal"))).size());
+        assertThat(restarted.unsavedRoomIds().isEmpty()).isTrue();
+        assertThat(openStore(directory).loadAll()).isEqualTo(Map.of(roomId, next));
+        assertThat(WalFile.findFrameStarts(Files.readAllBytes(directory.resolve(roomId + ".wal"))).size()).isEqualTo(1);
     }
 
     @Test
@@ -305,8 +310,8 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertTrue(loaded.isEmpty());
-        assertFalse(Files.exists(directory.resolve("room-torn-first.wal")));
+        assertThat(loaded.isEmpty()).isTrue();
+        assertThat(Files.exists(directory.resolve("room-torn-first.wal"))).isFalse();
     }
 
     @Test
@@ -315,8 +320,8 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertTrue(loaded.isEmpty());
-        assertFalse(Files.exists(directory.resolve("room-empty.wal")));
+        assertThat(loaded.isEmpty()).isTrue();
+        assertThat(Files.exists(directory.resolve("room-empty.wal"))).isFalse();
     }
 
     @Test
@@ -329,12 +334,12 @@ class EncryptedWalStoreIT {
         AtomicReference<WalFaultPoint> loadFailure = new AtomicReference<>(WalFaultPoint.BEFORE_DELETE);
         EncryptedWalStore recovering = openStore(directory, failAt(loadFailure, "room-uncommitted"));
 
-        Map<String, Room> loaded = assertDoesNotThrow(recovering::loadAll);
+        Map<String, Room> loaded = recovering.loadAll();
 
-        assertEquals(Map.of("room-valid", valid), loaded);
-        assertTrue(recovering.unsavedRoomIds().isEmpty());
-        assertTrue(Files.exists(directory.resolve("room-uncommitted.wal")));
-        assertFalse(Files.exists(directory.resolve("room-uncommitted.wal.corrupted")));
+        assertThat(loaded).isEqualTo(Map.of("room-valid", valid));
+        assertThat(recovering.unsavedRoomIds().isEmpty()).isTrue();
+        assertThat(Files.exists(directory.resolve("room-uncommitted.wal"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-uncommitted.wal.corrupted"))).isFalse();
     }
 
     @Test
@@ -354,9 +359,10 @@ class EncryptedWalStoreIT {
     }
 
     @Test
-    void givenFlippedByteInTheMiddleOfTheFile_whenLoaded_thenTheFileIsQuarantined() throws Exception {
+    void givenFlippedByteInTheFirstFrame_whenLoaded_thenTheFileIsQuarantined() throws Exception {
         byte[] wal = saveRoomAndReadFile("room-middle-tamper", 2);
-        wal[wal.length / 2] ^= 1;
+        int firstFrameStart = WalFile.findFrameStarts(wal).getFirst();
+        wal[firstFrameStart + WalFile.FRAME_HEADER_BYTES + 24] ^= 1;
 
         assertDamagedFileIsQuarantinedAndHealthyRoomsLoad("room-middle-tamper", wal);
     }
@@ -378,13 +384,13 @@ class EncryptedWalStoreIT {
         assertDamagedFileIsQuarantinedAndHealthyRoomsLoad("room-magic-tamper", wal);
     }
 
-    @Test
-    void givenBadFrameHeader_whenLoaded_thenTheFileIsQuarantined() throws Exception {
-        byte[] wal = new byte[32];
-        wal[0] = (byte) 0xDE;
-        wal[1] = (byte) 0xAD;
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, 64 * 1024 * 1024 + 1})
+    void givenInvalidFrameLength_whenLoaded_thenTheFileIsQuarantined(int badLength) throws Exception {
+        byte[] wal = saveRoomAndReadFile("room-bad-length", 1);
+        ByteBuffer.wrap(wal).putInt(Integer.BYTES, badLength);
 
-        assertDamagedFileIsQuarantinedAndHealthyRoomsLoad("room-bad-header", wal);
+        assertDamagedFileIsQuarantinedAndHealthyRoomsLoad("room-bad-length", wal);
     }
 
     @Test
@@ -416,9 +422,9 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertTrue(loaded.isEmpty());
-        assertFalse(Files.exists(wal));
-        assertArrayEquals(before, Files.readAllBytes(directory.resolve("room-unpaired.wal.corrupted")));
+        assertThat(loaded.isEmpty()).isTrue();
+        assertThat(Files.exists(wal)).isFalse();
+        assertThat(Files.readAllBytes(directory.resolve("room-unpaired.wal.corrupted"))).isEqualTo(before);
     }
 
     @Test
@@ -431,9 +437,9 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(Map.of("room-a", original), loaded);
-        assertTrue(Files.exists(directory.resolve("room-b.wal.corrupted")));
-        assertFalse(Files.exists(directory.resolve("room-b.wal")));
+        assertThat(loaded).isEqualTo(Map.of("room-a", original));
+        assertThat(Files.exists(directory.resolve("room-b.wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-b.wal"))).isFalse();
     }
 
     // ---- keys ----
@@ -445,12 +451,9 @@ class EncryptedWalStoreIT {
         byte[] original = Files.readAllBytes(wal);
         EncryptedWalStore missingKey = openStore(directory, buildKeyring("current", (byte) 3));
 
-        MissingPersistenceKeyException failure =
-                assertThrows(MissingPersistenceKeyException.class, missingKey::loadAll);
-
-        assertEquals("Required persistence key is unavailable: old", failure.getMessage());
-        assertArrayEquals(original, Files.readAllBytes(wal));
-        assertFalse(Files.exists(directory.resolve("room-old-key.wal.corrupted")));
+        assertThatThrownBy(missingKey::loadAll).isInstanceOf(MissingPersistenceKeyException.class).hasMessage("Required persistence key is unavailable: old");
+        assertThat(Files.readAllBytes(wal)).isEqualTo(original);
+        assertThat(Files.exists(directory.resolve("room-old-key.wal.corrupted"))).isFalse();
     }
 
     @Test
@@ -458,12 +461,11 @@ class EncryptedWalStoreIT {
         EncryptionKeyring old = buildKeyring("old", (byte) 2);
         Room room = buildLobby("room-old-key");
         openStore(directory, old).save("room-old-key", room);
-        assertThrows(MissingPersistenceKeyException.class,
-                openStore(directory, buildKeyring("current", (byte) 3))::loadAll);
+        assertThatThrownBy(openStore(directory, buildKeyring("current", (byte) 3))::loadAll).isInstanceOf(MissingPersistenceKeyException.class);
 
         Map<String, Room> loaded = openStore(directory, old).loadAll();
 
-        assertEquals(Map.of("room-old-key", room), loaded);
+        assertThat(loaded).isEqualTo(Map.of("room-old-key", room));
     }
 
     @Test
@@ -475,11 +477,11 @@ class EncryptedWalStoreIT {
                 "current", new SecretKeySpec(buildKeyBytes((byte) 5), "AES")));
         EncryptedWalStore rotating = new EncryptedWalStore(buildProperties(directory, 1, 16_777_216L), rotated,
                 WalFaultInjector.NONE);
-        assertEquals(Map.of("room-rotate", room), rotating.loadAll());
+        assertThat(rotating.loadAll()).isEqualTo(Map.of("room-rotate", room));
 
         rotating.save("room-rotate", room);
 
-        assertEquals(Map.of("room-rotate", room), openStore(directory, buildKeyring("current", (byte) 5)).loadAll());
+        assertThat(openStore(directory, buildKeyring("current", (byte) 5)).loadAll()).isEqualTo(Map.of("room-rotate", room));
     }
 
     // ---- write failures ----
@@ -493,9 +495,9 @@ class EncryptedWalStoreIT {
         store.save("room-fail", buildLobby("room-fail"));
         failure.set(point);
 
-        assertDoesNotThrow(() -> store.save("room-fail", buildLobby("room-fail", "bob")));
+        assertThatCode(() -> store.save("room-fail", buildLobby("room-fail", "bob"))).doesNotThrowAnyException();
 
-        assertEquals(Set.of("room-fail"), store.unsavedRoomIds());
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-fail"));
     }
 
     @ParameterizedTest
@@ -506,16 +508,17 @@ class EncryptedWalStoreIT {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>();
         EncryptedWalStore store = openStore(directory, failAt(failure));
         Room latest = buildLobby("room-heal", "bob");
+        Room healed = buildLobby("room-heal", "bob", "carol");
         store.save("room-heal", buildLobby("room-heal"));
         failure.set(point);
         store.save("room-heal", latest);
-        assertEquals(Set.of("room-heal"), store.unsavedRoomIds());
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-heal"));
         failure.set(null);
 
-        store.save("room-heal", latest);
+        store.save("room-heal", healed);
 
-        assertTrue(store.unsavedRoomIds().isEmpty());
-        assertEquals(Map.of("room-heal", latest), openStore(directory).loadAll());
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
+        assertThat(openStore(directory).loadAll()).isEqualTo(Map.of("room-heal", healed));
     }
 
     @ParameterizedTest
@@ -532,7 +535,7 @@ class EncryptedWalStoreIT {
         store.save("room-fresh", buildLobby("room-fresh", "bob", "carol"));
 
         List<WalFile.Record> records = walFile.read(directory.resolve("room-fresh.wal"));
-        assertEquals(List.of(1L), records.stream().map(WalFile.Record::sequence).toList());
+        assertThat(records.stream().map(WalFile.Record::sequence).toList()).isEqualTo(List.of(1L));
     }
 
     @Test
@@ -546,8 +549,8 @@ class EncryptedWalStoreIT {
 
         store.save("room-good", good);
 
-        assertEquals(Set.of("room-bad"), store.unsavedRoomIds());
-        assertEquals(good, openStore(directory).loadAll().get("room-good"));
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-bad"));
+        assertThat(openStore(directory).loadAll().get("room-good")).isEqualTo(good);
     }
 
     @Test
@@ -561,8 +564,8 @@ class EncryptedWalStoreIT {
 
         store.delete("room-gone");
 
-        assertEquals(Set.of("room-bad"), store.unsavedRoomIds());
-        assertFalse(Files.exists(directory.resolve("room-gone.wal")));
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-bad"));
+        assertThat(Files.exists(directory.resolve("room-gone.wal"))).isFalse();
     }
 
     @Test
@@ -571,12 +574,12 @@ class EncryptedWalStoreIT {
         EncryptedWalStore store = openStore(directory, failAt(failure));
         store.save("room-a", buildLobby("room-a"));
         store.save("room-b", buildLobby("room-b"));
-        assertEquals(Set.of("room-a", "room-b"), store.unsavedRoomIds());
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-a", "room-b"));
         failure.set(null);
 
         store.save("room-a", buildLobby("room-a", "bob"));
 
-        assertEquals(Set.of("room-b"), store.unsavedRoomIds());
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-b"));
     }
 
     // ---- compaction ----
@@ -587,30 +590,36 @@ class EncryptedWalStoreIT {
         EncryptionKeyring keys = buildKeyring("current", KEY_VALUE);
         EncryptedWalStore store = new EncryptedWalStore(buildProperties(directory, 3, 16_777_216L), keys,
                 WalFaultInjector.NONE);
-        Room room = buildLobby("room-compact");
+        Room first = buildLobby("room-compact");
+        Room second = buildLobby("room-compact", "bob");
+        Room third = buildLobby("room-compact", "bob", "carol");
         Path wal = directory.resolve("room-compact.wal");
 
-        store.save("room-compact", room);
-        store.save("room-compact", room);
+        store.save("room-compact", first);
+        store.save("room-compact", second);
         long beforeCompaction = Files.size(wal);
-        store.save("room-compact", room);
+        store.save("room-compact", third);
 
-        assertTrue(Files.size(wal) < beforeCompaction);
-        assertEquals(1, WalFile.findFrameStarts(Files.readAllBytes(wal)).size());
-        assertEquals(Map.of("room-compact", room), openStore(directory).loadAll());
+        assertThat(Files.size(wal) < beforeCompaction).isTrue();
+        assertThat(WalFile.findFrameStarts(Files.readAllBytes(wal)).size()).isEqualTo(1);
+        assertThat(openStore(directory).loadAll()).isEqualTo(Map.of("room-compact", third));
     }
 
     @Test
     void givenWalPastTheByteThreshold_whenSaved_thenItIsCompactedAfterEverySave() throws Exception {
         EncryptedWalStore store = new EncryptedWalStore(buildProperties(directory, 1000, 1L),
                 buildKeyring("current", KEY_VALUE), WalFaultInjector.NONE);
-        Room room = buildLobby("room-bytes");
+        Path wal = directory.resolve("room-bytes.wal");
+        List<Room> states = List.of(
+                buildLobby("room-bytes"),
+                buildLobby("room-bytes", "bob"),
+                buildLobby("room-bytes", "bob", "carol"));
 
-        store.save("room-bytes", room);
-        store.save("room-bytes", room);
-        store.save("room-bytes", room);
-
-        assertEquals(1, WalFile.findFrameStarts(Files.readAllBytes(directory.resolve("room-bytes.wal"))).size());
+        for (Room state : states) {
+            store.save("room-bytes", state);
+            assertThat(WalFile.findFrameStarts(Files.readAllBytes(wal)).size()).isEqualTo(1);
+            assertThat(openStore(directory).loadAll()).isEqualTo(Map.of("room-bytes", state));
+        }
     }
 
     @Test
@@ -622,8 +631,9 @@ class EncryptedWalStoreIT {
 
         store.save("room-compact-fail", room);
 
-        assertEquals(Set.of("room-compact-fail"), store.unsavedRoomIds());
-        assertEquals(Map.of("room-compact-fail", room), openStore(directory).loadAll());
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-compact-fail"));
+        assertThat(Files.exists(directory.resolve("room-compact-fail.wal.compacting"))).isFalse();
+        assertThat(openStore(directory).loadAll()).isEqualTo(Map.of("room-compact-fail", room));
     }
 
     @Test
@@ -635,8 +645,8 @@ class EncryptedWalStoreIT {
 
         openStore(directory);
 
-        assertFalse(Files.exists(orphan));
-        assertFalse(Files.exists(other));
+        assertThat(Files.exists(orphan)).isFalse();
+        assertThat(Files.exists(other)).isFalse();
     }
 
     @Test
@@ -649,8 +659,8 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = store.loadAll();
 
-        assertEquals(Map.of("room-orphan", room), loaded);
-        assertFalse(Files.exists(orphan));
+        assertThat(loaded).isEqualTo(Map.of("room-orphan", room));
+        assertThat(Files.exists(orphan)).isFalse();
     }
 
     // ---- delete and tombstones ----
@@ -662,19 +672,19 @@ class EncryptedWalStoreIT {
 
         store.delete("room-delete");
 
-        assertFalse(Files.exists(directory.resolve("room-delete.wal")));
-        assertTrue(store.unsavedRoomIds().isEmpty());
-        assertTrue(openStore(directory).loadAll().isEmpty());
+        assertThat(Files.exists(directory.resolve("room-delete.wal"))).isFalse();
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
+        assertThat(openStore(directory).loadAll().isEmpty()).isTrue();
     }
 
     @Test
     void givenRoomNeverSaved_whenDeleted_thenNothingIsLeftBehind() throws Exception {
         EncryptedWalStore store = openStore(directory);
 
-        assertDoesNotThrow(() -> store.delete("room-never-saved"));
+        assertThatCode(() -> store.delete("room-never-saved")).doesNotThrowAnyException();
 
-        assertEquals(List.of(), listWalFileNames());
-        assertTrue(store.unsavedRoomIds().isEmpty());
+        assertThat(listWalFileNames()).isEqualTo(List.of());
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
     }
 
     @Test
@@ -684,13 +694,13 @@ class EncryptedWalStoreIT {
         store.save("room-failed", buildLobby("room-failed"));
         failure.set(WalFaultPoint.BEFORE_COMMIT_WRITE);
         store.save("room-failed", buildLobby("room-failed", "bob"));
-        assertEquals(Set.of("room-failed"), store.unsavedRoomIds());
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-failed"));
         failure.set(null);
 
         store.delete("room-failed");
 
-        assertTrue(store.unsavedRoomIds().isEmpty());
-        assertFalse(Files.exists(directory.resolve("room-failed.wal")));
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
+        assertThat(Files.exists(directory.resolve("room-failed.wal"))).isFalse();
     }
 
     @Test
@@ -699,14 +709,16 @@ class EncryptedWalStoreIT {
         EncryptedWalStore store = openStore(directory, failAt(failure));
         store.save("room-stuck", buildLobby("room-stuck"));
         Path wal = directory.resolve("room-stuck.wal");
+        long beforeDelete = Files.size(wal);
         failure.set(WalFaultPoint.BEFORE_DELETE);
         store.delete("room-stuck");
         long afterTombstone = Files.size(wal);
 
         store.delete("room-stuck");
 
-        assertEquals(Set.of("room-stuck"), store.unsavedRoomIds());
-        assertEquals(afterTombstone, Files.size(wal));
+        assertThat(afterTombstone > beforeDelete).isTrue();
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-stuck"));
+        assertThat(Files.size(wal)).isEqualTo(afterTombstone);
     }
 
     @Test
@@ -720,8 +732,8 @@ class EncryptedWalStoreIT {
 
         store.delete("room-stuck");
 
-        assertFalse(Files.exists(directory.resolve("room-stuck.wal")));
-        assertTrue(store.unsavedRoomIds().isEmpty());
+        assertThat(Files.exists(directory.resolve("room-stuck.wal"))).isFalse();
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
     }
 
     @Test
@@ -733,8 +745,8 @@ class EncryptedWalStoreIT {
 
         store.delete("room-tomb-fail");
 
-        assertEquals(Set.of("room-tomb-fail"), store.unsavedRoomIds());
-        assertTrue(Files.exists(directory.resolve("room-tomb-fail.wal")));
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-tomb-fail"));
+        assertThat(Files.exists(directory.resolve("room-tomb-fail.wal"))).isTrue();
     }
 
     @Test
@@ -748,8 +760,8 @@ class EncryptedWalStoreIT {
 
         store.delete("room-tomb-fail");
 
-        assertTrue(store.unsavedRoomIds().isEmpty());
-        assertFalse(Files.exists(directory.resolve("room-tomb-fail.wal")));
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
+        assertThat(Files.exists(directory.resolve("room-tomb-fail.wal"))).isFalse();
     }
 
     @Test
@@ -761,13 +773,13 @@ class EncryptedWalStoreIT {
         store.save("room-tombstoned", buildLobby("room-tombstoned"));
         failure.set(WalFaultPoint.BEFORE_DELETE);
         store.delete("room-tombstoned");
-        assertTrue(Files.exists(directory.resolve("room-tombstoned.wal")));
+        assertThat(Files.exists(directory.resolve("room-tombstoned.wal"))).isTrue();
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(Map.of("room-kept", kept), loaded);
-        assertFalse(Files.exists(directory.resolve("room-tombstoned.wal")));
-        assertFalse(Files.exists(directory.resolve("room-tombstoned.wal.corrupted")));
+        assertThat(loaded).isEqualTo(Map.of("room-kept", kept));
+        assertThat(Files.exists(directory.resolve("room-tombstoned.wal"))).isFalse();
+        assertThat(Files.exists(directory.resolve("room-tombstoned.wal.corrupted"))).isFalse();
     }
 
     @Test
@@ -784,10 +796,10 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = recovering.loadAll();
 
-        assertEquals(Map.of("room-kept", kept), loaded);
-        assertTrue(recovering.unsavedRoomIds().isEmpty());
-        assertTrue(Files.exists(directory.resolve("room-stuck.wal")));
-        assertFalse(Files.exists(directory.resolve("room-stuck.wal.corrupted")));
+        assertThat(loaded).isEqualTo(Map.of("room-kept", kept));
+        assertThat(recovering.unsavedRoomIds().isEmpty()).isTrue();
+        assertThat(Files.exists(directory.resolve("room-stuck.wal"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-stuck.wal.corrupted"))).isFalse();
     }
 
     @Test
@@ -802,8 +814,8 @@ class EncryptedWalStoreIT {
 
         store.save("room-revived", room);
 
-        assertEquals(Map.of("room-revived", room), openStore(directory).loadAll());
-        assertTrue(store.unsavedRoomIds().isEmpty());
+        assertThat(openStore(directory).loadAll()).isEqualTo(Map.of("room-revived", room));
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
     }
 
     @Test
@@ -820,7 +832,7 @@ class EncryptedWalStoreIT {
 
         store.delete("room-twice-stuck");
 
-        assertTrue(openStore(directory).loadAll().isEmpty());
+        assertThat(openStore(directory).loadAll().isEmpty()).isTrue();
     }
 
     // ---- bad contents ----
@@ -834,9 +846,9 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(healthy, loaded);
-        assertTrue(Files.exists(directory.resolve("room-extra.wal.corrupted")));
-        assertFalse(Files.exists(directory.resolve("room-extra.wal")));
+        assertThat(loaded).isEqualTo(healthy);
+        assertThat(Files.exists(directory.resolve("room-extra.wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-extra.wal"))).isFalse();
     }
 
     @Test
@@ -850,8 +862,9 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(healthy, loaded);
-        assertTrue(Files.exists(directory.resolve("room-missing.wal.corrupted")));
+        assertThat(loaded).isEqualTo(healthy);
+        assertThat(Files.exists(directory.resolve("room-missing.wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-missing.wal"))).isFalse();
     }
 
     @Test
@@ -864,8 +877,9 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(healthy, loaded);
-        assertTrue(Files.exists(directory.resolve("room-invalid.wal.corrupted")));
+        assertThat(loaded).isEqualTo(healthy);
+        assertThat(Files.exists(directory.resolve("room-invalid.wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-invalid.wal"))).isFalse();
     }
 
     @Test
@@ -889,8 +903,9 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(healthy, loaded);
-        assertTrue(Files.exists(directory.resolve("room-garbage.wal.corrupted")));
+        assertThat(loaded).isEqualTo(healthy);
+        assertThat(Files.exists(directory.resolve("room-garbage.wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-garbage.wal"))).isFalse();
     }
 
     @Test
@@ -902,8 +917,9 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(Map.of("room-right", right), loaded);
-        assertTrue(Files.exists(directory.resolve("room-wrong.wal.corrupted")));
+        assertThat(loaded).isEqualTo(Map.of("room-right", right));
+        assertThat(Files.exists(directory.resolve("room-wrong.wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-wrong.wal"))).isFalse();
     }
 
     @Test
@@ -914,8 +930,8 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(healthy, loaded);
-        assertTrue(Files.exists(stray));
+        assertThat(loaded).isEqualTo(healthy);
+        assertThat(Files.exists(stray)).isTrue();
     }
 
     @Test
@@ -925,10 +941,10 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertTrue(loaded.isEmpty());
-        assertEquals(List.of(), listWalFileNames());
-        assertTrue(Files.exists(directory.resolve("room-one.wal.corrupted")));
-        assertTrue(Files.exists(directory.resolve("room-two.wal.corrupted")));
+        assertThat(loaded.isEmpty()).isTrue();
+        assertThat(listWalFileNames()).isEqualTo(List.of());
+        assertThat(Files.exists(directory.resolve("room-one.wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-two.wal.corrupted"))).isTrue();
     }
 
     @Test
@@ -937,7 +953,7 @@ class EncryptedWalStoreIT {
         EncryptedWalStore store = openStore(saveDirectory);
         Files.delete(saveDirectory);
 
-        assertThrows(PersistenceException.class, store::loadAll);
+        assertThatThrownBy(store::loadAll).isInstanceOf(PersistenceException.class);
     }
 
     // ---- quarantine ----
@@ -946,18 +962,16 @@ class EncryptedWalStoreIT {
     void givenUnsavedRoom_whenQuarantined_thenItsFileIsSetAsideAndItIsNoLongerUnsaved() {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>();
         EncryptedWalStore store = openStore(directory, failAt(failure, "room-bad"));
-        Room other = buildLobby("room-other");
         store.save("room-bad", buildLobby("room-bad"));
-        store.save("room-other", other);
         failure.set(WalFaultPoint.BEFORE_COMMIT_WRITE);
         store.save("room-bad", buildLobby("room-bad", "bob"));
-        assertEquals(Set.of("room-bad"), store.unsavedRoomIds());
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-bad"));
 
         store.quarantine("room-bad", "needs a look");
 
-        assertTrue(Files.exists(directory.resolve("room-bad.wal.corrupted")));
-        assertFalse(Files.exists(directory.resolve("room-bad.wal")));
-        assertTrue(store.unsavedRoomIds().isEmpty());
+        assertThat(Files.exists(directory.resolve("room-bad.wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-bad.wal"))).isFalse();
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
     }
 
     @Test
@@ -970,8 +984,8 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(Map.of("room-other", other), loaded);
-        assertTrue(Files.exists(directory.resolve("room-bad.wal.corrupted")));
+        assertThat(loaded).isEqualTo(Map.of("room-other", other));
+        assertThat(Files.exists(directory.resolve("room-bad.wal.corrupted"))).isTrue();
     }
 
     @Test
@@ -984,7 +998,7 @@ class EncryptedWalStoreIT {
 
         store.save("room-other", next);
 
-        assertEquals(Map.of("room-other", next), openStore(directory).loadAll());
+        assertThat(openStore(directory).loadAll()).isEqualTo(Map.of("room-other", next));
     }
 
     @Test
@@ -992,13 +1006,13 @@ class EncryptedWalStoreIT {
         AtomicReference<WalFaultPoint> failure = new AtomicReference<>(WalFaultPoint.BEFORE_COMMIT_WRITE);
         EncryptedWalStore store = openStore(directory, failAt(failure));
         store.save("room-missing", buildLobby("room-missing"));
-        assertEquals(Set.of("room-missing"), store.unsavedRoomIds());
-        assertEquals(List.of(), listWalFileNames());
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-missing"));
+        assertThat(listWalFileNames()).isEqualTo(List.of());
 
         store.quarantine("room-missing", "nothing to set aside");
 
-        assertTrue(store.unsavedRoomIds().isEmpty());
-        assertFalse(Files.exists(directory.resolve("room-missing.wal.corrupted")));
+        assertThat(store.unsavedRoomIds().isEmpty()).isTrue();
+        assertThat(Files.exists(directory.resolve("room-missing.wal.corrupted"))).isFalse();
     }
 
     @Test
@@ -1010,7 +1024,7 @@ class EncryptedWalStoreIT {
 
         store.quarantine("room-quarantined", "quarantined");
 
-        assertEquals(Set.of("room-still-failed"), store.unsavedRoomIds());
+        assertThat(store.unsavedRoomIds()).isEqualTo(Set.of("room-still-failed"));
     }
 
     // ---- helpers ----
@@ -1044,9 +1058,9 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(healthy, loaded);
-        assertTrue(Files.exists(directory.resolve(roomId + ".wal.corrupted")));
-        assertFalse(Files.exists(directory.resolve(roomId + ".wal")));
+        assertThat(loaded).isEqualTo(healthy);
+        assertThat(Files.exists(directory.resolve(roomId + ".wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve(roomId + ".wal"))).isFalse();
     }
 
     private void assertEditedRoomIsQuarantined(Consumer<JsonNode> edit) throws Exception {
@@ -1057,8 +1071,9 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(healthy, loaded);
-        assertTrue(Files.exists(directory.resolve("room-null.wal.corrupted")));
+        assertThat(loaded).isEqualTo(healthy);
+        assertThat(Files.exists(directory.resolve("room-null.wal.corrupted"))).isTrue();
+        assertThat(Files.exists(directory.resolve("room-null.wal"))).isFalse();
     }
 
     // Cuts the second commit of a two-save file after keptBytes and checks that loadAll truncates it back.
@@ -1069,8 +1084,8 @@ class EncryptedWalStoreIT {
 
         Map<String, Room> loaded = openStore(directory).loadAll();
 
-        assertEquals(Map.of(roomId, accepted), loaded);
-        assertEquals(secondCommitStart, Files.size(directory.resolve(roomId + ".wal")));
+        assertThat(loaded).isEqualTo(Map.of(roomId, accepted));
+        assertThat(Files.size(directory.resolve(roomId + ".wal"))).isEqualTo(secondCommitStart);
     }
 
     private int writeRoomWithTornSecondCommit(String roomId, Room accepted, int keptBytes) throws IOException {
@@ -1103,37 +1118,40 @@ class EncryptedWalStoreIT {
     // Checks that the sample rooms really reach every record and both states of every Optional.
     private static void assertEveryRecordAndOptionalIsFilled(Map<String, Room> rooms) {
         Room lobby = rooms.get("room-lobby");
-        assertTrue(lobby.config().settings().passwordHash().isPresent());
-        assertTrue(rooms.get("room-public").config().settings().passwordHash().isEmpty());
-        assertTrue(lobby.game().isEmpty());
-        assertTrue(lobby.scheduledEvents().keySet().stream().anyMatch(key -> key.playerName().isPresent()));
-        assertTrue(lobby.scheduledEvents().keySet().stream().anyMatch(key -> key.playerName().isEmpty()));
+        assertThat(lobby.config().settings().passwordHash().isPresent()).isTrue();
+        assertThat(rooms.get("room-public").config().settings().passwordHash().isEmpty()).isTrue();
+        assertThat(lobby.game().isEmpty()).isTrue();
+        assertThat(lobby.scheduledEvents().keySet().stream().anyMatch(key -> key.playerName().isPresent())).isTrue();
+        assertThat(lobby.scheduledEvents().keySet().stream().anyMatch(key -> key.playerName().isEmpty())).isTrue();
         Game preflop = rooms.get("room-preflop").game().orElseThrow();
-        assertTrue(preflop.deck().next() > 0);
-        assertFalse(preflop.players().getFirst().holeCards().isEmpty());
-        assertFalse(preflop.betting().actedPlayers().isEmpty());
-        assertTrue(preflop.currentPlayer().isPresent());
-        assertEquals(ReadyGateState.CLOSED, preflop.readyGate());
-        assertEquals(3, rooms.get("room-flop").game().orElseThrow().communityCards().size());
-        assertEquals(4, rooms.get("room-turn").game().orElseThrow().communityCards().size());
-        assertEquals(5, rooms.get("room-river").game().orElseThrow().communityCards().size());
-        assertTrue(rooms.get("room-runout").game().orElseThrow().stage() instanceof Stage.RunningOut);
+        assertThat(preflop.deck().next() > 0).isTrue();
+        assertThat(preflop.players().getFirst().holeCards().isEmpty()).isFalse();
+        assertThat(preflop.betting().actedPlayers().isEmpty()).isFalse();
+        assertThat(preflop.currentPlayer().isPresent()).isTrue();
+        assertThat(preflop.readyGate()).isEqualTo(ReadyGateState.CLOSED);
+        assertThat(rooms.get("room-flop").game().orElseThrow().communityCards().size()).isEqualTo(3);
+        assertThat(rooms.get("room-turn").game().orElseThrow().communityCards().size()).isEqualTo(4);
+        assertThat(rooms.get("room-river").game().orElseThrow().communityCards().size()).isEqualTo(5);
+        assertThat(rooms.get("room-runout").game().orElseThrow().stage() instanceof Stage.RunningOut).isTrue();
         Game showdown = rooms.get("room-showdown").game().orElseThrow();
-        assertTrue(showdown.lastHandPayout().orElseThrow().wentToShowdown());
-        assertFalse(showdown.lastHandPayout().orElseThrow().potWinnings().isEmpty());
+        assertThat(showdown.lastHandPayout().orElseThrow().wentToShowdown()).isTrue();
+        assertThat(showdown.lastHandPayout().orElseThrow().potWinnings().isEmpty()).isFalse();
         Game foldWin = rooms.get("room-fold-win").game().orElseThrow();
-        assertFalse(foldWin.lastHandPayout().orElseThrow().wentToShowdown());
-        assertEquals(ReadyGateState.COUNTING_DOWN, foldWin.readyGate());
-        assertTrue(foldWin.isReadyForNextHand("alice"));
-        assertEquals(ReadyGateState.WAITING_FOR_PLAYERS,
-                rooms.get("room-waiting").game().orElseThrow().readyGate());
+        assertThat(foldWin.lastHandPayout().orElseThrow().wentToShowdown()).isFalse();
+        assertThat(foldWin.readyGate()).isEqualTo(ReadyGateState.COUNTING_DOWN);
+        assertThat(foldWin.isReadyForNextHand("alice")).isTrue();
+        assertThat(rooms.get("room-waiting").game().orElseThrow().readyGate()).isEqualTo(ReadyGateState.WAITING_FOR_PLAYERS);
         GameEnd forfeit = rooms.get("room-forfeit").game().orElseThrow().gameEnd().orElseThrow();
-        assertTrue(forfeit.forfeit());
-        assertFalse(forfeit.forfeitedPlayers().isEmpty());
-        assertTrue(forfeit.winner().isPresent());
+        assertThat(forfeit.forfeit()).isTrue();
+        assertThat(forfeit.forfeitedPlayers().isEmpty()).isFalse();
+        assertThat(forfeit.winner().isPresent()).isTrue();
         GameEnd abandoned = rooms.get("room-abandoned").game().orElseThrow().gameEnd().orElseThrow();
-        assertTrue(abandoned.abandoned());
-        assertTrue(abandoned.winner().isEmpty());
+        assertThat(abandoned.abandoned()).isTrue();
+        assertThat(abandoned.winner().isEmpty()).isTrue();
+        GameEnd chipWin = rooms.get("room-chip-win").game().orElseThrow().gameEnd().orElseThrow();
+        assertThat(chipWin.reason().isEmpty()).isTrue();
+        Game refunded = rooms.get("room-refund").game().orElseThrow();
+        assertThat(refunded.lastHandPayout().orElseThrow().refunds().isEmpty()).isFalse();
     }
 
     // Fails the chosen step for every room while the reference holds a fault point.

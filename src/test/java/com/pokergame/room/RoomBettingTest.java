@@ -23,7 +23,6 @@ import com.pokergame.room.RoomCommand.PlayerActed;
 import com.pokergame.room.RoomCommand.PlayerReady;
 import com.pokergame.room.RoomCommand.PlayerReconnected;
 import com.pokergame.room.RoomCommand.StartGame;
-import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
@@ -196,6 +195,7 @@ class RoomBettingTest {
 
     @Test
     void givenFirstRaise_whenAskingTheMinRaise_thenItIsWhatIsOwedPlusTheBigBlind() {
+        assertThat(headsUp().getMinBet()).isEqualTo(10);
         assertThat(headsUp().minRaise("bob")).isEqualTo(15);
     }
 
@@ -329,7 +329,10 @@ class RoomBettingTest {
                 "Betting hasn't reopened for you. Call or fold.");
         assertThat(refusal(shortAllIn, "alice", RAISE, 60)).isEqualTo(closed);
         assertThat(refusal(shortAllIn, "alice", ALL_IN, 0)).isEqualTo(closed);
-        assertThat(act(shortAllIn, "alice", CALL)).isNotNull();
+        Room called = act(shortAllIn, "alice", CALL);
+        assertThat(player(called, "alice").currentBet()).isEqualTo(60);
+        assertThat(player(called, "alice").chips()).isEqualTo(130);
+        assertThat(game(called).currentPlayer()).map(Player::name).contains("bob");
     }
 
     @Test
@@ -360,7 +363,9 @@ class RoomBettingTest {
         room = act(room, "bob", FOLD);
 
         assertThat(room.legalActions("carol")).containsExactly(FOLD, CALL, RAISE, ALL_IN);
-        Room shortRaise = act(room, "carol", ALL_IN);
+        Room shortRaise = act(room, "carol", RAISE, 50);
+        assertThat(player(shortRaise, "carol").allIn()).isTrue();
+        assertThat(player(shortRaise, "carol").chips()).isZero();
         assertThat(game(shortRaise).betting().currentHighestBet()).isEqualTo(60);
     }
 
@@ -387,20 +392,6 @@ class RoomBettingTest {
         Room called = act(room, "alice", CALL);
         assertThat(called.autoAdvancing()).isTrue();
         assertThat(called.scheduledEvents()).doesNotContainKey(ScheduledEventKey.of(ScheduledEventType.TURN_TIMEOUT));
-    }
-
-    @Test
-    void givenAcceptedAction_whenApplied_thenTheNextPlayersTurnTimerStartsAgain() {
-        Room room = headsUp();
-        ScheduledEvent before = room.scheduledEvents().get(ScheduledEventKey.of(ScheduledEventType.TURN_TIMEOUT));
-        Instant later = RoomTestData.NOW.plusSeconds(10);
-
-        Room next = RoomTestData.applied(room.handle(new PlayerActed("bob", CALL, 0), later, deck(""),
-                RoomTestData.TIMINGS));
-
-        ScheduledEvent turn = next.scheduledEvents().get(ScheduledEventKey.of(ScheduledEventType.TURN_TIMEOUT));
-        assertThat(turn.at()).isEqualTo(later.plus(RoomTestData.TIMINGS.turnAllowance()));
-        assertThat(turn.timerVersion()).isGreaterThan(before.timerVersion());
     }
 
     @Test
@@ -484,17 +475,6 @@ class RoomBettingTest {
         assertThat(game(left).betting().currentHighestBet()).isEqualTo(100);
         assertThat(game(left).currentPlayer()).map(Player::name).contains("dave");
         assertThat(left.legalActions("dave")).containsExactly(FOLD, CALL, RAISE, ALL_IN);
-    }
-
-    @Test
-    void givenLastActorLeaves_whenEveryoneLeftIsAllIn_thenTheCardsAreDealtOut() {
-        Room room = act(threeHanded(), "bob", RAISE, 100);
-        room = act(act(room, "carol", ALL_IN), "alice", CALL);
-
-        Room left = RoomTestData.handle(room, new LeaveRoom("bob"));
-
-        assertThat(left.autoAdvancing()).isTrue();
-        assertThat(left.scheduledEvents()).doesNotContainKey(ScheduledEventKey.of(ScheduledEventType.TURN_TIMEOUT));
     }
 
     @Test

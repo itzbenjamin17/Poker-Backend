@@ -142,11 +142,11 @@ class SecurityContractE2E extends AbstractE2ESupport {
         @Test
         @DisplayName("should reject STOMP CONNECT with missing or invalid bearer token")
         void givenMissingOrInvalidToken_whenConnectOverStomp_thenReceiveErrorAndCloseSession() {
-            PokerTestClient.StompConnection missingAuth = client.connectRaw(null);
+            StompTestClient.StompConnection missingAuth = client.connectRaw(null);
             missingAuth.awaitClosedWithError();
             assertThat(missingAuth.framesOf(StompCommand.CONNECTED)).isEmpty();
 
-            PokerTestClient.StompConnection invalidAuth = client.connectRaw("not.a.valid.jwt");
+            StompTestClient.StompConnection invalidAuth = client.connectRaw("not.a.valid.jwt");
             invalidAuth.awaitClosedWithError();
             assertThat(invalidAuth.framesOf(StompCommand.CONNECTED)).isEmpty();
         }
@@ -163,7 +163,7 @@ class SecurityContractE2E extends AbstractE2ESupport {
             client.leaveRoom(host.roomId(), guestConnect.token());
             host.awaitRoomState(room -> room.path("players").size() == 1);
 
-            PokerTestClient.StompConnection staleConnect = client.connectRaw(guestConnect.token());
+            StompTestClient.StompConnection staleConnect = client.connectRaw(guestConnect.token());
             staleConnect.awaitClosedWithError();
             assertThat(staleConnect.framesOf(StompCommand.CONNECTED)).isEmpty();
 
@@ -194,7 +194,7 @@ class SecurityContractE2E extends AbstractE2ESupport {
             PlayerClient player2 = createPlayer(uniqueRoomName("CrossSub2"), "SubPlayer2", 6);
             String destination = destinationTemplate.replace("{otherRoomId}", player2.roomId());
 
-            PokerTestClient.StompConnection conn = client.connect(player1.token());
+            StompTestClient.StompConnection conn = client.connect(player1.token());
             conn.allowExpectedError();
             conn.subscribe("sub-cross", destination, "rcpt-cross");
 
@@ -209,7 +209,7 @@ class SecurityContractE2E extends AbstractE2ESupport {
             PlayerClient player1 = createPlayer(roomName, "Player1", 6);
             joinPlayer(roomName, "Player2");
 
-            PokerTestClient.StompConnection conn = client.connect(player1.token());
+            StompTestClient.StompConnection conn = client.connect(player1.token());
             conn.allowExpectedError();
             conn.subscribe("sub-private-spoof", "/game/" + player1.roomId() + "/player-name/Player2/private", "rcpt-spoof");
 
@@ -226,7 +226,7 @@ class SecurityContractE2E extends AbstractE2ESupport {
 
             guest.connect().subscribeGameBeforeStart();
 
-            PokerTestClient.StompConnection sender = client.connect(host.token());
+            StompTestClient.StompConnection sender = client.connect(host.token());
             sender.allowExpectedError();
             sender.sendRawJson("/game/" + host.roomId(), "{\"spoofed\":\"event\"}");
             sender.awaitClosedWithError();
@@ -244,7 +244,7 @@ class SecurityContractE2E extends AbstractE2ESupport {
             PlayerClient player = createPlayer(uniqueRoomName("BrokerDestBlock"), "DestPlayer", 6);
             String destination = destinationTemplate.replace("{roomId}", player.roomId());
 
-            PokerTestClient.StompConnection conn = client.connect(player.token());
+            StompTestClient.StompConnection conn = client.connect(player.token());
             conn.allowExpectedError();
             conn.sendRawJson(destination, "{\"spoofed\":\"payload\"}");
             conn.awaitClosedWithError();
@@ -264,7 +264,7 @@ class SecurityContractE2E extends AbstractE2ESupport {
             PlayerClient player2 = createPlayer(uniqueRoomName("CrossSend2"), "SendPlayer2", 6);
             String destination = destinationTemplate.replace("{otherRoomId}", player2.roomId());
 
-            PokerTestClient.StompConnection conn = client.connect(player1.token());
+            StompTestClient.StompConnection conn = client.connect(player1.token());
             conn.allowExpectedError();
             conn.sendJson(destination, Map.of("action", "FOLD", "amount", 0));
             conn.awaitClosedWithError();

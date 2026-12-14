@@ -19,7 +19,7 @@ class PlayerPrincipalTest {
 
     @Test
     @DisplayName("getName() joins player, room and membership with colons")
-    void constructorsAndGetNameFormat() {
+    void givenPlayerPrincipal_whenConstructed_thenNameFormatAndMembershipIdMatch() {
         PlayerPrincipal principal = new PlayerPrincipal("Alice", "room-1", "mem-1");
 
         assertThat(principal.membershipId()).isEqualTo("mem-1");
@@ -28,7 +28,7 @@ class PlayerPrincipalTest {
 
     @Test
     @DisplayName("assertBoundTo - matching room does not throw")
-    void assertBoundTo_matchingRoom_doesNotThrow() {
+    void givenMatchingRoomId_whenAssertingBoundTo_thenDoesNotThrow() {
         PlayerPrincipal principal = new PlayerPrincipal("Player1", ROOM_ID, "mem-1");
 
         assertThatCode(() -> principal.assertBoundTo(ROOM_ID, WRONG_ROOM)).doesNotThrowAnyException();
@@ -36,7 +36,7 @@ class PlayerPrincipalTest {
 
     @Test
     @DisplayName("assertBoundTo - mismatched room throws")
-    void assertBoundTo_mismatchedRoom_throws() {
+    void givenMismatchedRoomId_whenAssertingBoundTo_thenThrowsUnauthorisedActionException() {
         PlayerPrincipal principal = new PlayerPrincipal("Player1", "other-room", "mem-1");
 
         assertThatThrownBy(() -> principal.assertBoundTo(ROOM_ID, WRONG_ROOM))

@@ -36,8 +36,9 @@ final class PlayerClient {
     private final LatestSlot roomSlot = new LatestSlot();
     private final LatestSlot privateSlot = new LatestSlot();
     private final List<JsonNode> privateFeedback = new CopyOnWriteArrayList<>();
+    private final AtomicInteger feedbackCursor = new AtomicInteger();
 
-    private PokerTestClient.StompConnection connection;
+    private volatile StompTestClient.StompConnection connection;
     private JsonNode latestPublicState;
 
     /**
@@ -90,7 +91,7 @@ final class PlayerClient {
      * Disconnects this player's active STOMP connection, if connected.
      */
     void disconnect() {
-        PokerTestClient.StompConnection current = this.connection;
+        StompTestClient.StompConnection current = this.connection;
         this.connection = null;
         if (current != null) {
             current.close();
@@ -117,7 +118,7 @@ final class PlayerClient {
      * @return this client for chaining
      */
     PlayerClient subscribeGameBeforeStart() {
-        PokerTestClient.StompConnection conn = requireConnection();
+        StompTestClient.StompConnection conn = requireConnection();
         int seq = subscriptionCounter.incrementAndGet();
         conn.subscribeAndAwaitReceipt("sub-game-" + seq, gameDestination(), "rcpt-game-" + seq);
         return this;
@@ -130,7 +131,7 @@ final class PlayerClient {
      * @return this client for chaining
      */
     PlayerClient subscribeGame() {
-        PokerTestClient.StompConnection conn = requireConnection();
+        StompTestClient.StompConnection conn = requireConnection();
         int seq = subscriptionCounter.incrementAndGet();
         conn.subscribeAndAwaitReceipt("sub-game-" + seq, gameDestination(), "rcpt-game-" + seq);
         JsonNode snapshot = client.getGameState(roomId(), token);
@@ -160,7 +161,7 @@ final class PlayerClient {
      * @return this client for chaining
      */
     PlayerClient subscribePrivateWithoutSnapshot() {
-        PokerTestClient.StompConnection conn = requireConnection();
+        StompTestClient.StompConnection conn = requireConnection();
         int seq = subscriptionCounter.incrementAndGet();
         conn.subscribeAndAwaitReceipt("sub-private-" + seq, PokerTestClient.PRIVATE_QUEUE, "rcpt-private-" + seq);
         return this;
@@ -219,7 +220,7 @@ final class PlayerClient {
      * @return the matching room state JSON
      */
     JsonNode awaitRoomState(Predicate<JsonNode> condition) {
-        return awaitState(this::roomState, condition);
+        return awaitState(this::roomState, condition, "room state");
     }
 
     /**
@@ -229,28 +230,30 @@ final class PlayerClient {
      * @return the matching public game state JSON
      */
     JsonNode awaitPublicState(Predicate<JsonNode> condition) {
-        return awaitState(this::publicState, condition);
+        return awaitState(this::publicState, condition, "public game state");
     }
 
     /**
-     * Waits until the latest private player state satisfies {@code condition}.
+     * Waits until a pushed private feedback message after previously consumed feedback satisfies
+     * {@code condition}.
      *
-     * @param condition predicate applied to the latest private state
-     * @return the matching private state JSON
-     */
-    JsonNode awaitPrivateState(Predicate<JsonNode> condition) {
-        return awaitState(this::privateState, condition);
-    }
-
-    /**
-     * Waits until a pushed private feedback message satisfies {@code condition}.
-     *
-     * @param condition predicate applied to each received {@code PlayerFeedbackResponse} JSON
-     * @return the first matching feedback message
+     * @param condition predicate applied to each unread {@code PlayerFeedbackResponse} JSON
+     * @return the first matching unread feedback message
      */
     JsonNode awaitFeedback(Predicate<JsonNode> condition) {
-        return await()
-                .until(() -> privateFeedback.stream().filter(condition).findFirst(), Optional::isPresent)
+        return await("private feedback for " + name())
+                .until(() -> {
+                    synchronized (privateFeedback) {
+                        for (int i = feedbackCursor.get(); i < privateFeedback.size(); i++) {
+                            JsonNode item = privateFeedback.get(i);
+                            if (condition.test(item)) {
+                                feedbackCursor.set(i + 1);
+                                return Optional.of(item);
+                            }
+                        }
+                        return Optional.<JsonNode>empty();
+                    }
+                }, Optional::isPresent)
                 .orElseThrow();
     }
 
@@ -262,14 +265,14 @@ final class PlayerClient {
      * @return matching public game state JSON
      */
     JsonNode awaitPlayerStatus(String playerName, String expectedStatus) {
-        return awaitPublicState(state -> {
+        return awaitState(this::publicState, state -> {
             for (JsonNode player : state.path("players")) {
                 if (playerName.equals(player.path("name").asString())) {
                     return expectedStatus.equals(player.path("status").asString());
                 }
             }
             return false;
-        });
+        }, "player " + playerName + " status " + expectedStatus);
     }
 
     String name() {
@@ -350,7 +353,7 @@ final class PlayerClient {
      *
      * @return first received {@code ERROR} frame
      */
-    PokerTestClient.StompFrame awaitClosedWithError() {
+    StompTestClient.StompFrame awaitClosedWithError() {
         return requireConnection().awaitClosedWithError();
     }
 
@@ -359,7 +362,7 @@ final class PlayerClient {
      *
      * @return received receipt frames
      */
-    List<PokerTestClient.StompFrame> receipts() {
+    List<StompTestClient.StompFrame> receipts() {
         return requireConnection().framesOf(StompCommand.RECEIPT);
     }
 
@@ -368,7 +371,7 @@ final class PlayerClient {
      *
      * @return received error frames
      */
-    List<PokerTestClient.StompFrame> stompErrors() {
+    List<StompTestClient.StompFrame> stompErrors() {
         return requireConnection().framesOf(StompCommand.ERROR);
     }
 
@@ -383,7 +386,7 @@ final class PlayerClient {
 
     private PlayerClient subscribeLatest(
             String keyPrefix, String destination, LatestSlot slot, Supplier<JsonNode> snapshotLoader) {
-        PokerTestClient.StompConnection conn = requireConnection();
+        StompTestClient.StompConnection conn = requireConnection();
         synchronized (stateLock) {
             slot.resetBeforeSubscribe();
         }
@@ -396,8 +399,8 @@ final class PlayerClient {
         return this;
     }
 
-    private JsonNode awaitState(Supplier<JsonNode> stateSupplier, Predicate<JsonNode> condition) {
-        return await()
+    private JsonNode awaitState(Supplier<JsonNode> stateSupplier, Predicate<JsonNode> condition, String description) {
+        return await(description + " for " + name())
                 .until(() -> {
                     JsonNode current = stateSupplier.get();
                     if (current != null && condition.test(current)) {
@@ -408,13 +411,14 @@ final class PlayerClient {
                 .orElseThrow();
     }
 
-    private void onFrame(PokerTestClient.StompFrame frame) {
+    private void onFrame(StompTestClient.StompFrame frame) {
         if (!StompCommand.MESSAGE.equals(frame.command())) {
             return;
         }
         String destination = frame.headers().getDestination();
         Optional<JsonNode> parsed = PokerTestClient.parseJson(frame.body());
         if (parsed.isEmpty()) {
+            client.recordUnexpectedError("Invalid JSON on " + destination + ": " + frame.body());
             return;
         }
         JsonNode json = parsed.get();
@@ -448,13 +452,14 @@ final class PlayerClient {
         return current;
     }
 
-    private PokerTestClient.StompConnection requireConnection() {
+    private StompTestClient.StompConnection requireConnection() {
         assertThat(connection).as("Player %s must be connected before using STOMP", name()).isNotNull();
         return connection;
     }
 
-    private ConditionFactory await() {
+    private ConditionFactory await(String description) {
         return Awaitility.await()
+                .alias(description)
                 .atMost(timeout)
                 .failFast("A STOMP client reported an unexpected error", () -> !client.unexpectedErrors().isEmpty());
     }

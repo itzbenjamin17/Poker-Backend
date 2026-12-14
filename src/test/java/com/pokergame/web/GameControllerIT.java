@@ -60,7 +60,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("GET /api/game/{gameId}/state - A player in a live game gets the public snapshot")
-    void getGameState_PlayerInLiveGame_ReturnsPublicSnapshot() throws Exception {
+    void givenPlayerInLiveGame_whenReadingGameState_thenReturnsPublicSnapshot() throws Exception {
         TokenResponse host = startGame(uniqueName("State"));
 
         mockMvc.perform(get("/api/game/{gameId}/state", host.roomId()).header("Authorization", bearer(host)))
@@ -72,7 +72,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("GET /api/game/{gameId}/private-state - A player in a live game gets their own hole cards")
-    void getPrivateState_PlayerInLiveGame_ReturnsPrivateSnapshot() throws Exception {
+    void givenPlayerInLiveGame_whenReadingPrivateState_thenReturnsPrivateSnapshot() throws Exception {
         TokenResponse host = startGame(uniqueName("Private"));
 
         mockMvc.perform(get("/api/game/{gameId}/private-state", host.roomId())
@@ -85,7 +85,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
     @ParameterizedTest
     @EnumSource(GameEndpoint.class)
     @DisplayName("Game route - A lobby with no game gets 404 Game not found")
-    void liveGameEndpoint_NotFound_ReturnsNotFound(GameEndpoint endpoint) throws Exception {
+    void givenLobbyWithoutGame_whenCallingGameEndpoint_thenReturnsNotFound(GameEndpoint endpoint) throws Exception {
         String roomName = uniqueName("NoGame");
         TokenResponse host = createRoom(roomName, HOST);
         joinRoom(roomName, PLAYER);
@@ -96,7 +96,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("GET /api/game/{gameId}/review - A game still being played gets 409")
-    void getGameReview_GameNotFinished_ReturnsConflict() throws Exception {
+    void givenRunningGame_whenReadingGameReview_thenReturnsConflict() throws Exception {
         TokenResponse host = startGame(uniqueName("Running"));
 
         expectProblem(mockMvc.perform(get("/api/game/{gameId}/review", host.roomId())
@@ -105,7 +105,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("GET /api/game/{gameId}/review - A playerName query naming someone else is ignored")
-    void getGameReview_SpoofedQueryPlayerName_UsesAuthenticatedPrincipal() throws Exception {
+    void givenSpoofedQueryPlayerName_whenReadingGameReview_thenUsesAuthenticatedPrincipal() throws Exception {
         String roomName = uniqueName("Review");
         TokenResponse host = createRoom(roomName, HOST);
         TokenResponse player = joinRoom(roomName, PLAYER);
@@ -130,7 +130,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
     @ParameterizedTest
     @EnumSource(GameEndpoint.class)
     @DisplayName("Game route - A token for another game gets 403")
-    void securedEndpoint_TokenForAnotherGame_ReturnsForbiddenBeforeAnyServiceCall(GameEndpoint endpoint)
+    void givenTokenForAnotherGame_whenCallingGameEndpoint_thenReturnsForbidden(GameEndpoint endpoint)
             throws Exception {
         TokenResponse host = startGame(uniqueName("Target"));
         TokenResponse outsider = createRoom(uniqueName("Elsewhere"), HOST);
@@ -142,7 +142,7 @@ class GameControllerIT extends AbstractControllerSliceIT {
     @ParameterizedTest
     @EnumSource(GameEndpoint.class)
     @DisplayName("Game route - A token from a membership that ended gets 401 before any game read")
-    void securedEndpoint_StaleMembershipToken_ReturnsUnauthorizedBeforeAnyGameRead(GameEndpoint endpoint)
+    void givenStaleMembershipToken_whenCallingGameEndpoint_thenReturnsUnauthorized(GameEndpoint endpoint)
             throws Exception {
         String roomName = uniqueName("Stale");
         TokenResponse host = createRoom(roomName, HOST);

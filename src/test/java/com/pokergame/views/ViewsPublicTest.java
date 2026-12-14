@@ -160,12 +160,12 @@ class ViewsPublicTest {
         assertThat(view.players()).extracting(PlayerState::isWinner).containsExactly(false, true, true);
         assertThat(playerState(view, "carol").handRank()).isEqualTo(HandRank.ONE_PAIR);
         assertThat(playerState(view, "alice").handRank()).isEqualTo(HandRank.HIGH_CARD);
-        assertThat(playerState(view, "carol").bestHand()).isNotEmpty();
+        assertThat(playerState(view, "carol").bestHand()).hasSize(5);
         assertThat(view.carryOverAmount()).isZero();
     }
 
     @Test
-    void givenContestedShowdown_whenBuildingPublicView_thenOnlyPlayersStillInTheHandShowTheirCards() {
+    void givenThreeWayContestedShowdown_whenBuildingPublicView_thenEveryContenderShowsTheirCards() {
         Room room = ViewsTestData.buildUnevenStacksShowdown();
 
         PublicGameStateResponse view = Views.publicView(room, LATER);
@@ -286,6 +286,22 @@ class ViewsPublicTest {
     }
 
     @Test
+    void givenLiveHandAndFoldedPlayer_whenBuildingPublicView_thenBestHandIsOmitted() {
+        Room live = buildStartedGame(deck(""), "bob", "carol");
+        PublicGameStateResponse liveView = Views.publicView(live, LATER);
+        assertThat(liveView.players()).extracting(PlayerState::bestHand).containsOnlyNulls();
+        assertThat(toJson(liveView).path("players").get(0).path("bestHand").isNull()).isTrue();
+
+        String folder = game(live).currentPlayer().orElseThrow().name();
+        Room settled = ViewsTestData.act(live, folder, PlayerAction.FOLD);
+        while (!game(settled).handSettled()) {
+            settled = ViewsTestData.callOrCheck(settled);
+        }
+        PublicGameStateResponse settledView = Views.publicView(settled, LATER);
+        assertThat(playerState(settledView, folder).bestHand()).isNull();
+    }
+
+    @Test
     void givenHeadsUpHand_whenBuildingPublicView_thenTheSmallBlindIsTheOnlyDealer() {
         Room room = buildStartedGame(deck(""), "bob");
 
@@ -294,20 +310,6 @@ class ViewsPublicTest {
         PlayerState smallBlind = view.players().stream().filter(PlayerState::isSmallBlind).findFirst().orElseThrow();
         assertThat(view.players()).filteredOn(PlayerState::isDealer).containsExactly(smallBlind);
         assertThat(view.players()).filteredOn(PlayerState::isBigBlind).hasSize(1);
-    }
-
-    @Test
-    void givenThreeHandedHand_whenBuildingPublicView_thenTheBlindsSitAfterTheDealer() {
-        Room room = buildStartedGame(deck(""), "bob", "carol");
-
-        PublicGameStateResponse view = Views.publicView(room, LATER);
-
-        List<String> seats = view.players().stream().map(PlayerState::name).toList();
-        String dealer = view.players().stream().filter(PlayerState::isDealer).findFirst().orElseThrow().name();
-        String smallBlind = view.players().stream().filter(PlayerState::isSmallBlind).findFirst().orElseThrow().name();
-        String bigBlind = view.players().stream().filter(PlayerState::isBigBlind).findFirst().orElseThrow().name();
-        assertThat(seats.indexOf(smallBlind)).isEqualTo((seats.indexOf(dealer) + 1) % 3);
-        assertThat(seats.indexOf(bigBlind)).isEqualTo((seats.indexOf(dealer) + 2) % 3);
     }
 
     @Test
@@ -327,18 +329,16 @@ class ViewsPublicTest {
     @Test
     void givenPlayerWhoLeftMidHand_whenBuildingPublicView_thenTheViewStillBuildsWithoutThem() {
         Room room = buildStartedGame(deck(""), "bob", "carol");
-        String actor = game(room).currentPlayer().orElseThrow().name();
-        String leaver = List.of("alice", "bob", "carol").stream().filter(name -> !name.equals(actor)).findFirst()
-                .orElseThrow();
-        room = ViewsTestData.handle(room, new RoomCommand.LeaveRoom(leaver));
+        room = ViewsTestData.handle(room, new RoomCommand.LeaveRoom("alice"));
 
         PublicGameStateResponse view = Views.publicView(room, LATER);
 
-        assertThat(view.players()).extracting(PlayerState::name).doesNotContain(leaver);
-        assertThat(view.currentPlayerName()).isEqualTo(actor);
-        assertThat(view.players()).filteredOn(PlayerState::isDealer).hasSizeLessThanOrEqualTo(1);
-        assertThat(view.players()).filteredOn(PlayerState::isSmallBlind).hasSizeLessThanOrEqualTo(1);
-        assertThat(view.players()).filteredOn(PlayerState::isBigBlind).hasSizeLessThanOrEqualTo(1);
+        assertThat(view.players()).extracting(PlayerState::name).containsExactly("bob", "carol");
+        assertThat(view.currentPlayerName()).isEqualTo("bob");
+        assertThat(view.players()).filteredOn(PlayerState::isDealer).extracting(PlayerState::name).containsExactly("bob");
+        assertThat(view.players()).filteredOn(PlayerState::isSmallBlind).extracting(PlayerState::name)
+                .containsExactly("carol");
+        assertThat(view.players()).filteredOn(PlayerState::isBigBlind).isEmpty();
     }
 
     @Test
@@ -442,9 +442,11 @@ class ViewsPublicTest {
         Room live = buildStartedGame(deck(""), "bob");
         Room showdown = ViewsTestData.buildUnevenStacksShowdown();
 
+        PublicGameStateResponse showdownView = Views.publicView(showdown, LATER);
         PublicGameStateResponse liveView = Views.publicView(live, LATER);
-        Views.publicView(showdown, LATER);
 
+        assertThat(showdownView.winners()).containsExactly("bob", "carol");
+        assertThat(showdownView.players()).extracting(PlayerState::holeCards).doesNotContainNull();
         assertThat(liveView.winners()).isNull();
         assertThat(liveView.players()).extracting(PlayerState::holeCards).containsOnlyNulls();
         assertThat(liveView.players()).extracting(PlayerState::name).containsExactly("alice", "bob");
@@ -473,6 +475,7 @@ class ViewsPublicTest {
         assertThat(view.currentPlayerName()).isNull();
         assertThat(view.legalActions()).isEmpty();
         assertThat(view.claimWinAvailable()).isFalse();
+        assertThat(view.players()).extracting(PlayerState::bestHand).containsExactly(List.of(), List.of());
         assertThat(view.players()).extracting(PlayerState::holeCards).containsOnlyNulls();
         String json = toJson(view).toString();
         assertThat(json).doesNotContain(quoted(holeCodes(room, "alice"))).doesNotContain(quoted(holeCodes(room, "bob")));
@@ -490,6 +493,9 @@ class ViewsPublicTest {
         assertThat(view.gameEnd().message()).isEqualTo("alice wins the game with 400 chips!");
         assertThat(playerState(view, "alice").holeCards()).isEqualTo(holeCodes(room, "alice"))
                 .containsExactly("AS", "AH");
+        assertThat(playerState(view, "bob").holeCards()).isEqualTo(holeCodes(room, "bob"))
+                .containsExactly("2S", "7H");
+        assertThat(playerState(view, "alice").bestHand()).hasSize(5);
         assertThat(playerState(view, "alice").isWinner()).isTrue();
         assertThat(playerState(view, "alice").chipsWon()).isNull();
         assertThat(view.readyGateState()).isEqualTo(ReadyGateState.CLOSED);
@@ -511,6 +517,7 @@ class ViewsPublicTest {
         assertThat(view.players()).extracting(PlayerState::isWinner).containsOnly(false);
         assertThat(view.players()).extracting(PlayerState::chipsWon).containsOnlyNulls();
         assertThat(view.players()).extracting(PlayerState::handRank).containsOnlyNulls();
+        assertThat(view.players()).extracting(PlayerState::bestHand).containsExactly(List.of(), List.of(), List.of());
         assertThat(view.players()).extracting(PlayerState::holeCards).containsOnlyNulls();
         assertThat(view.readyGateState()).isEqualTo(ReadyGateState.CLOSED);
         assertThat(view.isReadyCountdownActive()).isFalse();
@@ -520,6 +527,15 @@ class ViewsPublicTest {
         for (String name : List.of("alice", "bob", "carol")) {
             assertThat(json).doesNotContain(quoted(holeCodes(room, name)));
         }
+    }
+
+    @Test
+    void givenFinishedGame_whenWinnerLeavesDuringReview_thenStatusStaysActive() {
+        Room room = ViewsTestData.handle(ViewsTestData.buildForfeitedGame(), new RoomCommand.LeaveRoom("alice"));
+
+        PublicGameStateResponse view = Views.publicView(room, LATER);
+
+        assertThat(playerState(view, "alice").status()).isEqualTo("ACTIVE");
     }
 
     @Test
@@ -569,14 +585,19 @@ class ViewsPublicTest {
     void givenFinishedGames_whenSerializingThePublicView_thenTheGameEndKeysFollowTheFrontendContract() {
         JsonNode forfeit = toJson(Views.publicView(ViewsTestData.buildForfeitedGame(), LATER));
         JsonNode abandoned = toJson(Views.publicView(ViewsTestData.buildAbandonedGame(), LATER));
+        JsonNode chipLeader = toJson(Views.publicView(ViewsTestData.buildChipLeaderWin(), LATER));
 
         assertThat(fieldNames(forfeit.path("gameEnd"))).containsExactly("winner", "winnerChips", "isForfeit",
                 "reason", "forfeitedPlayers", "message");
         assertThat(fieldNames(abandoned.path("gameEnd"))).containsExactly("winner", "isForfeit", "abandoned",
                 "reason", "message");
+        assertThat(fieldNames(chipLeader.path("gameEnd"))).containsExactly("winner", "winnerChips", "isForfeit",
+                "message");
+        assertThat(chipLeader.path("gameEnd").has("reason")).isFalse();
         assertThat(abandoned.path("gameEnd").path("winner").isNull()).isTrue();
         assertThat(abandoned.has("inactivityDeadlineEpochMs")).isFalse();
         assertThat(forfeit.has("inactivityDeadlineEpochMs")).isFalse();
+        assertThat(chipLeader.has("inactivityDeadlineEpochMs")).isFalse();
     }
 
     private static PlayerState playerState(PublicGameStateResponse view, String name) {

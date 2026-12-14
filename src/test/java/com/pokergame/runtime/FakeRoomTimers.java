@@ -64,15 +64,17 @@ final class FakeRoomTimers implements RoomTimers {
                 .orElseThrow(() -> new AssertionError("No " + type + " timer is running.")));
     }
 
-    /** Fires the player's running disconnect grace timer, as the real timer would. */
-    void fireGrace(String roomId, String playerName) {
-        fire(roomId, findRunningGrace(roomId, playerName)
-                .orElseThrow(() -> new AssertionError("No grace timer is running for " + playerName + ".")));
-    }
-
     /** Runs the callback last given for the room with {@code event}, whether or not the event still runs. */
     void fire(String roomId, ScheduledEvent event) {
-        getCallback(roomId).accept(event);
+        try {
+            getCallback(roomId).accept(event);
+        } finally {
+            synchronized (this) {
+                running.computeIfPresent(roomId, (_, events) -> events.stream()
+                        .filter(candidate -> !candidate.equals(event))
+                        .toList());
+            }
+        }
     }
 
     private Optional<ScheduledEvent> find(String roomId, ScheduledEventKey key) {

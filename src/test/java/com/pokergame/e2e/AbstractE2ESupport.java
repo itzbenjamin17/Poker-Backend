@@ -147,9 +147,8 @@ public abstract class AbstractE2ESupport {
      * @param actorA        first candidate actor
      * @param actorB        second candidate actor
      * @param expectedState predicate the new state must satisfy
-     * @return the name of the player who acted
      */
-    protected String performActionByCurrentPlayer(
+    protected void performActionByCurrentPlayer(
             PlayerClient observer,
             String action,
             int amount,
@@ -169,7 +168,6 @@ public abstract class AbstractE2ESupport {
         acting.sendAction(action, amount);
         observer.awaitPublicState(next ->
                 PlayerClient.isNewerPublicState(next, beforeHand, beforeRevision) && expectedState.test(next));
-        return acting.name();
     }
 
     /**
@@ -196,12 +194,7 @@ public abstract class AbstractE2ESupport {
      * @return {@code true} when present and {@code hasFolded == true}
      */
     protected static boolean playerHasFolded(JsonNode state, String playerName) {
-        for (JsonNode player : state.path("players")) {
-            if (playerName.equals(player.path("name").asString())) {
-                return player.path("hasFolded").asBoolean();
-            }
-        }
-        return false;
+        return findPlayer(state, playerName).path("hasFolded").asBoolean();
     }
 
     /**
@@ -247,29 +240,16 @@ public abstract class AbstractE2ESupport {
         assertThat(state.path("readyGateState").asString()).isNotBlank();
         assertThat(state.path("serverTimeEpochMs").isIntegralNumber()).isTrue();
         assertThat(state.path("isReadyCountdownActive").isBoolean()).isTrue();
+        assertThat(state.path("legalActions").isArray()).isTrue();
+        assertThat(state.path("isAutoAdvancing").isBoolean()).isTrue();
+        assertThat(state.path("handSettled").isBoolean()).isTrue();
+        assertThat(state.path("claimWinAvailable").isBoolean()).isTrue();
         assertThat(isAbsent(state.path("deck"))).isTrue();
 
         if (!"SHOWDOWN".equals(state.path("phase").asString())
                 && !state.path("isAutoAdvancing").asBoolean()
                 && isAbsent(state.path("gameEnd"))) {
             assertThat(state.path("inactivityDeadlineEpochMs").isIntegralNumber()).isTrue();
-            assertThat(state.path("legalActions").isArray()).isTrue();
-            assertThat(state.path("isAutoAdvancing").isBoolean()).isTrue();
-            assertThat(state.path("handSettled").isBoolean()).isTrue();
-            assertThat(state.path("claimWinAvailable").isBoolean()).isTrue();
-        } else {
-            if (!isAbsent(state.path("legalActions"))) {
-                assertThat(state.path("legalActions").isArray()).isTrue();
-            }
-            if (!isAbsent(state.path("isAutoAdvancing"))) {
-                assertThat(state.path("isAutoAdvancing").isBoolean()).isTrue();
-            }
-            if (!isAbsent(state.path("handSettled"))) {
-                assertThat(state.path("handSettled").isBoolean()).isTrue();
-            }
-            if (!isAbsent(state.path("claimWinAvailable"))) {
-                assertThat(state.path("claimWinAvailable").isBoolean()).isTrue();
-            }
         }
         if (!isAbsent(state.path("minimumRaiseAmount"))) {
             assertThat(state.path("minimumRaiseAmount").isIntegralNumber()).isTrue();

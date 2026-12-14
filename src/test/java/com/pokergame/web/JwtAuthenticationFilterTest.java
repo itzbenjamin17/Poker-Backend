@@ -128,6 +128,7 @@ class JwtAuthenticationFilterTest {
         assertThat(observedRoomId.get()).isNull();
         assertThat(observedPlayerName.get()).isNull();
         assertThat(MDC.get(MdcKeys.ROOM_ID)).isEqualTo("stale-room");
+        assertThat(MDC.get(MdcKeys.PLAYER_NAME)).isEqualTo("stale-player");
     }
 
     @ParameterizedTest

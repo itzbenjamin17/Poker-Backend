@@ -35,10 +35,12 @@ class DeckTest {
     }
 
     @Test
-    void givenDeckWithNoCardsLeft_whenDealing_thenThrows() {
-        Deck empty = new Deck(List.of(new Card(Rank.ACE, Suit.SPADES)), 1);
+    void givenDeckWithFewerCardsThanRequested_whenDealing_thenThrows() {
+        Deck deck = new Deck(RoomTestData.cards(), 51);
 
-        assertThatThrownBy(() -> empty.deal(1)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> deck.deal(2))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("The deck has only 1 cards left.");
     }
 
     @Test
@@ -49,7 +51,9 @@ class DeckTest {
 
         assertThat(dealt.cards()).containsExactlyElementsOf(deck.cards().subList(50, 52));
         assertThat(dealt.rest().remaining()).isZero();
-        assertThatThrownBy(() -> dealt.rest().deal(1)).hasMessage("The deck has only 0 cards left.");
+        assertThatThrownBy(() -> dealt.rest().deal(1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("The deck has only 0 cards left.");
     }
 
     @ParameterizedTest

@@ -158,6 +158,9 @@ class RoomDepartureTest {
         assertThat(game(left).phase()).isEqualTo(GamePhase.SHOWDOWN);
         assertThat(game(left).handSettled()).isTrue();
         assertThat(game(left).readyGate()).isEqualTo(ReadyGateState.COUNTING_DOWN);
+        assertThat(game(left).lastHandPayout().orElseThrow().winners()).containsExactlyInAnyOrder("bob", "alice");
+        assertThat(player(left, "bob").chips() + player(left, "alice").chips()).isEqualTo(410);
+        assertThat(game(left).pot()).isZero();
     }
 
     @Test
@@ -168,8 +171,50 @@ class RoomDepartureTest {
 
         Room left = handle(nextHand, new LeaveRoom("alice"));
 
-        assertThat(left.isConnected("carol")).isTrue();
+        assertThat(left.members()).contains(new Member("carol", "membership-carol", true));
         assertThat(left.host()).isEqualTo("bob");
+    }
+
+    @Test
+    void givenHostInGame_whenHostLeaves_thenHostMovesToNextContenderAndPlayGoesOn() {
+        // Three-handed: bob has the button and acts first, carol is small blind, alice big blind.
+        Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
+
+        Applied applied = (Applied) outcome(room, new LeaveRoom("alice"));
+
+        Room next = applied.next();
+        assertThat(applied.events()).containsExactly(new MembershipEnded("alice", RoomTestData.ALICE_MEMBERSHIP_ID));
+        assertThat(next.host()).isEqualTo("bob");
+        assertThat(next.members()).extracting(Member::name).containsExactly("bob", "carol");
+        assertThat(game(next).players()).extracting(Player::name).containsExactly("bob", "carol");
+        assertThat(game(next).handContributions()).containsEntry("alice", 10);
+        assertThat(game(next).currentPlayer()).map(Player::name).contains("bob");
+        assertThat(next.legalActions("bob")).contains(CALL);
+    }
+
+    @Test
+    void givenHostInGame_whenHostLeaves_thenPlayerWithoutWebSocketIsPassedOver() {
+        Room room = RoomTestData.lobbyOf();
+        for (String name : List.of("bob", "carol", "dave")) {
+            room = handle(room, new RoomCommand.JoinRoom(name, "m-" + name, true));
+        }
+        room = handle(room, new PlayerReconnected("carol"));
+        room = handle(room, new PlayerReconnected("dave"));
+        Room started = handle(room, new RoomCommand.StartGame("alice"));
+
+        Room next = handle(started, new LeaveRoom("alice"));
+
+        assertThat(next.host()).isEqualTo("carol");
+    }
+
+    @Test
+    void givenNonHostInGame_whenLeaving_thenHostStays() {
+        Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
+
+        Room next = handle(room, new LeaveRoom("carol"));
+
+        assertThat(next.host()).isEqualTo("alice");
+        assertThat(next.members()).extracting(Member::name).containsExactly("alice", "bob");
     }
 
     @Test
@@ -221,6 +266,8 @@ class RoomDepartureTest {
         assertThat(game.pot()).isEqualTo(15);
         assertThat(game.handSettled()).isFalse();
         assertThat(game.players()).extracting(Player::name).containsExactly("alice", "bob");
+        assertThat(applied.next().members()).extracting(Member::name).containsExactly("bob");
+        assertThat(applied.next().host()).isEqualTo("bob");
         assertThat(applied.events()).containsExactly(new MembershipEnded("alice", RoomTestData.ALICE_MEMBERSHIP_ID));
     }
 

@@ -18,6 +18,7 @@ final class FailingRoomStore implements RoomStore {
     private final Set<String> unsaved = new LinkedHashSet<>();
     private boolean writesFail;
     private boolean loadsFail;
+    private boolean quarantineFails;
     private int writeCount;
 
     FailingRoomStore(InMemoryRoomStore disk) {
@@ -56,6 +57,9 @@ final class FailingRoomStore implements RoomStore {
 
     @Override
     public synchronized void quarantine(String roomId, String reason) {
+        if (quarantineFails) {
+            throw new PersistenceException("The quarantine directory cannot be written.");
+        }
         disk.quarantine(roomId, reason);
         unsaved.remove(roomId);
     }
@@ -73,6 +77,11 @@ final class FailingRoomStore implements RoomStore {
     /** Makes loading throw, as the real store does when the save directory cannot be read or a key is missing. */
     synchronized void failLoads() {
         loadsFail = true;
+    }
+
+    /** Makes {@link #quarantine(String, String)} throw a {@link PersistenceException}. */
+    synchronized void failQuarantine() {
+        quarantineFails = true;
     }
 
     /** Lets later saves and deletes through again. */

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @Tag("unit")
 class ScheduledEventKeyTest {
@@ -22,5 +23,14 @@ class ScheduledEventKeyTest {
     void givenAnyOtherTypeWithPlayer_whenBuildingKey_thenThrows(ScheduledEventType type) {
         assertThatThrownBy(() -> new ScheduledEventKey(type, Optional.of("alice")))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, -1})
+    void givenNonPositiveTimerVersion_whenBuildingScheduledEvent_thenThrows(long timerVersion) {
+        assertThatThrownBy(() -> new ScheduledEvent(
+                ScheduledEventType.TURN_TIMEOUT, RoomTestData.NOW, timerVersion, Optional.empty()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("timerVersion");
     }
 }

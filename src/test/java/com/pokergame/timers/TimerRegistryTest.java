@@ -79,6 +79,7 @@ class TimerRegistryTest {
         timers.sync(ROOM, List.of(turn, inactivity), fired::add);
 
         timers.sync(ROOM, List.of(inactivity), fired::add);
+        assertThat(scheduler.cancelMayInterrupt(scheduler.scheduledTasks().getFirst())).contains(false);
         scheduler.runAllPending();
 
         assertThat(fired).containsExactly(inactivity);
@@ -246,14 +247,15 @@ class TimerRegistryTest {
     @Test
     void givenSchedulerThatFails_whenSynced_thenNothingIsThrownAndTheNextSyncStartsTheTimer() {
         ScheduledEvent turn = createEvent(ScheduledEventType.TURN_TIMEOUT, 60_000, 1);
-        scheduler.onNextSchedule(() -> {
-            throw new IllegalStateException("boom");
-        });
+        scheduler.setNextFailure(new IllegalStateException("boom"));
 
         assertThatCode(() -> timers.sync(ROOM, List.of(turn), fired::add)).doesNotThrowAnyException();
+        assertThat(scheduler.pendingCount()).isZero();
         timers.sync(ROOM, List.of(turn), fired::add);
 
-        assertThat(scheduler.scheduledTasks()).hasSize(2);
+        assertThat(scheduler.pendingCount()).isEqualTo(1);
+        scheduler.runAllPending();
+        assertThat(fired).containsExactly(turn);
     }
 
     private ScheduledEvent createGraceEvent(String playerName, long delayMs, long version) {

@@ -11,7 +11,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.pokergame.room.Member;
 import com.pokergame.room.RejectionCode;
-import com.pokergame.room.Room;
 import com.pokergame.room.RoomCommand;
 import com.pokergame.room.ScheduledEvent;
 import com.pokergame.runtime.RuntimeTestData.HeadsUp;
@@ -49,13 +48,13 @@ class RoomServiceConnectionsTest {
     void givenOneTabOpen_whenASecondTabOpens_thenNothingChangesOrIsSent() {
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
         service.onSocketConnected(alice, "alice-tab-1");
-        Room before = runtime.disk().findSaved(alice.roomId()).orElseThrow();
+        int writes = runtime.faults().getWriteCount();
         runtime.publisher().clear();
 
         Result<Void> result = service.onSocketConnected(alice, "alice-tab-2");
 
         assertThat(result).isEqualTo(new Result.Ok<Void>(null));
-        assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
+        assertThat(runtime.faults().getWriteCount()).isEqualTo(writes);
         assertThat(runtime.publisher().getSent()).isEmpty();
     }
 
@@ -242,6 +241,26 @@ class RoomServiceConnectionsTest {
         service.onSocketConnected(bob, "bob-tab-1");
 
         assertThat(findMember(alice.roomId(), "bob").connected()).isTrue();
+    }
+
+    @Test
+    void givenDisconnectThatFails_whenLastTabCloses_thenSessionIsStillForgottenBeforeCommandRuns() {
+        Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
+        Caller.Player bob = runtime.join(alice.roomId(), "bob");
+        service.onSocketConnected(bob, "bob-tab-1");
+        runtime.decks().failNextShuffle();
+
+        assertThatThrownBy(() -> service.onSocketDisconnected(bob, "bob-tab-1"))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(findMember(alice.roomId(), "bob").connected()).isTrue();
+        int writes = runtime.faults().getWriteCount();
+        service.onSocketDisconnected(bob, "bob-tab-1");
+        assertThat(runtime.faults().getWriteCount()).isEqualTo(writes);
+
+        service.onSocketConnected(bob, "bob-tab-2");
+        service.onSocketDisconnected(bob, "bob-tab-2");
+        assertThat(findMember(alice.roomId(), "bob").connected()).isFalse();
     }
 
     @Test

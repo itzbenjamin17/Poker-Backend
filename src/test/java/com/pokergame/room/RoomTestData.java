@@ -309,7 +309,7 @@ final class RoomTestData {
 
     /** The lobby that {@link #createCommand()} creates. */
     static Room lobby() {
-        return ((Applied) Room.create(createCommand(), NOW, TIMINGS)).next();
+        return applied(Room.create(createCommand(), NOW, TIMINGS));
     }
 
     /** A fresh 52-card list in a fixed order. */
@@ -317,21 +317,13 @@ final class RoomTestData {
         return Deck.listAllCards();
     }
 
-    /** A game of alice and bob with nothing special filled in; pass a game end to make it over. */
-    static Game game(Optional<GameEnd> gameEnd) {
-        Stage stage = gameEnd
-                .<Stage>map(end -> new Stage.InReview(end, GamePhase.PRE_FLOP, Optional.empty()))
-                .orElse(new Stage.TurnToAct(GamePhase.PRE_FLOP, "alice"));
-        return new Game(1, 1, stage, List.of(player("alice"), player("bob")),
+    /** A game of alice and bob with nothing special filled in. */
+    static Game game() {
+        return new Game(1, 1, new Stage.TurnToAct(GamePhase.PRE_FLOP, "alice"),
+                List.of(player("alice"), player("bob")),
                 new Seating(List.of("alice", "bob"), Optional.empty(), Optional.empty(), Optional.empty()),
                 new Deck(cards(), 4), List.of(), 0, 0, Map.of(),
                 new BettingRound(0, false, Set.of(), 0, Map.of()));
-    }
-
-    /** A game end that names alice as the winner. */
-    static GameEnd gameEnd() {
-        return new GameEnd(Optional.of("alice"), 395, false, false, Optional.empty(), List.of(), "alice wins",
-                List.of(new GameEnd.FinalStanding("alice", 395)), List.of("alice"));
     }
 
     /**
@@ -341,7 +333,8 @@ final class RoomTestData {
     static Room everyPartFilled(List<Card> communityCards) {
         List<Card> all = cards();
         Player alice = new Player("alice", 190, 10, false, false, false,
-                new ArrayList<>(List.of(all.get(0), all.get(1))), new ArrayList<>(List.of(all.get(0), all.get(1))),
+                new ArrayList<>(List.of(all.get(0), all.get(1))),
+                new ArrayList<>(List.of(all.get(4), all.get(5), all.get(6), all.get(7), all.get(8))),
                 HandRank.ONE_PAIR);
         Player bob = new Player("bob", 195, 5, false, false, false,
                 new ArrayList<>(List.of(all.get(2), all.get(3))), new ArrayList<>(), HandRank.NO_HAND);
@@ -387,7 +380,8 @@ final class RoomTestData {
         throw new IllegalArgumentException("Unknown rank: " + text);
     }
 
-    private static Player player(String name) {
+    /** A zeroed-bet placeholder player for unit tests. */
+    static Player player(String name) {
         return new Player(name, 100, 0, false, false, false, List.of(), List.of(), HandRank.NO_HAND);
     }
 

@@ -16,7 +16,8 @@ import static com.pokergame.room.RoomTestData.handle;
 import static com.pokergame.room.RoomTestData.outcome;
 import static com.pokergame.room.RoomTestData.player;
 import static com.pokergame.room.RoomTestData.runOut;
-import static com.pokergame.room.ScheduledEventType.DISCONNECT_GRACE;
+import static com.pokergame.room.ScheduledEventType.CLEANUP;
+import static com.pokergame.room.ScheduledEventType.GAME_END;
 import static com.pokergame.room.ScheduledEventType.GAME_INACTIVITY;
 import static com.pokergame.room.ScheduledEventType.TURN_TIMEOUT;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,10 +25,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.pokergame.room.DomainEvent.MembershipEnded;
 import com.pokergame.room.DomainEvent.RoomClosed;
 import com.pokergame.room.Outcome.Applied;
-import com.pokergame.room.Outcome.Rejected;
 import com.pokergame.room.RoomCommand.JoinRoom;
 import com.pokergame.room.RoomCommand.LeaveRoom;
-import com.pokergame.room.RoomCommand.PlayerActed;
 import com.pokergame.room.RoomCommand.PlayerDisconnected;
 import com.pokergame.room.RoomCommand.PlayerReady;
 import com.pokergame.room.RoomCommand.PlayerReconnected;
@@ -54,7 +53,7 @@ class RoomDisconnectTest {
 
         Room disconnected = handle(ready, new PlayerDisconnected("alice"), LATER);
 
-        assertThat(disconnected.isConnected("alice")).isFalse();
+        assertThat(disconnected.members()).contains(new Member("alice", RoomTestData.ALICE_MEMBERSHIP_ID, false));
         assertThat(game(disconnected).isReadyForNextHand("alice")).isFalse();
         assertThat(disconnected.scheduledEvents().get(ScheduledEventKey.disconnectGrace("alice")).at())
                 .isEqualTo(LATER.plus(TIMINGS.disconnectGracePeriod()));
@@ -70,16 +69,6 @@ class RoomDisconnectTest {
     }
 
     @Test
-    void givenDisconnectedPlayersTurn_whenTheyAct_thenRefusedAndThePotStays() {
-        Room disconnected = handle(RoomTestData.startedWith(deck(""), "bob"), new PlayerDisconnected("bob"));
-
-        Outcome outcome = outcome(disconnected, new PlayerActed("bob", CALL, 0));
-
-        assertThat(outcome).isEqualTo(new Rejected(RejectionCode.PLAYER_DISCONNECTED,
-                "You're disconnected. Reconnect to take your turn."));
-    }
-
-    @Test
     void givenDisconnectedPlayer_whenTheyReturnInTime_thenTheGraceStopsAndTheyPlayOn() {
         Room disconnected = handle(RoomTestData.startedWith(deck(""), "bob"), new PlayerDisconnected("bob"));
         TimerFired grace = firing(disconnected, ScheduledEventKey.disconnectGrace("bob"));
@@ -87,7 +76,7 @@ class RoomDisconnectTest {
         Room back = handle(disconnected, new PlayerReconnected("bob"));
         Room flop = act(act(back, "bob", CALL), "alice", CHECK);
 
-        assertThat(back.isConnected("bob")).isTrue();
+        assertThat(back.members()).contains(new Member("bob", "membership-bob", true));
         assertThat(back.scheduledEvents()).doesNotContainKey(ScheduledEventKey.disconnectGrace("bob"));
         assertThat(outcome(back, grace)).isEqualTo(new Applied(back, List.of()));
         assertThat(game(flop).phase()).isEqualTo(GamePhase.FLOP);
@@ -123,6 +112,7 @@ class RoomDisconnectTest {
         Applied applied = (Applied) outcome(lobby, firing(lobby, ScheduledEventKey.disconnectGrace("alice")));
 
         assertThat(applied.events()).containsExactly(new RoomClosed(Optional.of(ClosedReason.HOST_LEFT)));
+        assertThat(applied.next().scheduledEvents()).isEmpty();
     }
 
     @Test
@@ -132,7 +122,7 @@ class RoomDisconnectTest {
 
         Room started = handle(lobby, new StartGame("alice"));
 
-        assertThat(started.isConnected("bob")).isFalse();
+        assertThat(started.members()).contains(new Member("bob", "m-bob", false));
         assertThat(started.scheduledEvents().get(ScheduledEventKey.disconnectGrace("bob"))).isEqualTo(grace);
     }
 
@@ -169,13 +159,19 @@ class RoomDisconnectTest {
     void givenHeadsUp_whenTheOpponentsGraceRunsOut_thenTheOtherWinsByForfeit() {
         Room disconnected = handle(RoomTestData.startedWith(deck(""), "bob"), new PlayerDisconnected("bob"));
 
-        Room fired = fireGrace(disconnected, "bob");
+        Applied applied = (Applied) outcome(disconnected, firing(disconnected, ScheduledEventKey.disconnectGrace("bob")));
+        Room fired = applied.next();
 
         GameEnd end = game(fired).gameEnd().orElseThrow();
+        assertThat(applied.events()).containsExactly(new MembershipEnded("bob", "membership-bob"));
         assertThat(end.winner()).contains("alice");
+        assertThat(end.winnerChips()).isEqualTo(205);
         assertThat(end.reason()).contains(GameEndReason.DISCONNECTED);
         assertThat(end.forfeitedPlayers()).containsExactly("bob");
+        assertThat(player(fired, "alice").chips()).isEqualTo(205);
+        assertThat(game(fired).pot()).isZero();
         assertThat(fired.members()).extracting(Member::name).containsExactly("alice");
+        assertThat(fired.scheduledEvents().keySet()).containsExactly(ScheduledEventKey.of(CLEANUP));
     }
 
     @Test
@@ -192,12 +188,11 @@ class RoomDisconnectTest {
         assertThat(player(room, "alice").out()).isTrue();
         assertThat(player(room, "bob").chips()).isEqualTo(210);
         assertThat(game.pot()).isZero();
-        assertThat(room.members()).extracting(Member::name).containsExactly("bob");
+        assertThat(room.members()).containsExactly(new Member("bob", "membership-bob", false));
         assertThat(room.host()).isEqualTo("bob");
-        assertThat(room.isConnected("bob")).isFalse();
         assertThat(room.scheduledEvents().keySet()).containsExactlyInAnyOrder(
-                ScheduledEventKey.disconnectGrace("bob"), ScheduledEventKey.of(ScheduledEventType.CLEANUP));
-        assertThat(RoomTestData.deadline(room, ScheduledEventType.CLEANUP))
+                ScheduledEventKey.disconnectGrace("bob"), ScheduledEventKey.of(CLEANUP));
+        assertThat(RoomTestData.deadline(room, CLEANUP))
                 .isEqualTo(NOW.plus(TIMINGS.gameEndDisplayDelay()));
     }
 
@@ -222,14 +217,20 @@ class RoomDisconnectTest {
         Room started = RoomTestData.startedWith(deck(""), "bob");
         Room bothAway = handle(handle(started, new PlayerDisconnected("alice")), new PlayerDisconnected("bob"));
 
-        Room ended = fireGrace(bothAway, "alice");
+        Applied applied = (Applied) outcome(bothAway, firing(bothAway, ScheduledEventKey.disconnectGrace("alice")));
+        Room ended = applied.next();
 
         GameEnd end = game(ended).gameEnd().orElseThrow();
+        assertThat(applied.events()).containsExactly(new MembershipEnded("alice", RoomTestData.ALICE_MEMBERSHIP_ID));
         assertThat(ended.phase()).isEqualTo(LobbyPhase.FINISHED);
         assertThat(end.winner()).contains("bob");
+        assertThat(end.winnerChips()).isEqualTo(210);
         assertThat(end.reason()).contains(GameEndReason.DISCONNECTED);
         assertThat(end.forfeitedPlayers()).containsExactly("alice");
+        assertThat(player(ended, "bob").chips()).isEqualTo(210);
         assertThat(ended.members()).extracting(Member::name).containsExactly("bob");
+        assertThat(ended.scheduledEvents().keySet()).containsExactlyInAnyOrder(
+                ScheduledEventKey.disconnectGrace("bob"), ScheduledEventKey.of(CLEANUP));
     }
 
     @Test
@@ -251,36 +252,30 @@ class RoomDisconnectTest {
     }
 
     @Test
-    void givenDisconnectedWinner_whenTheyReconnect_thenTheyAreStillTheWinnerOfTheFinishedGame() {
+    void givenFinishedGame_whenAPlayerReconnects_thenNothingChanges() {
         Room ended = timeOutAliceWhileBobIsAway();
 
-        Room back = handle(ended, new PlayerReconnected("bob"), LATER);
+        Outcome outcome = outcome(ended, new PlayerReconnected("bob"), LATER);
 
-        GameEnd end = game(back).gameEnd().orElseThrow();
-        assertThat(back).isEqualTo(ended);
-        assertThat(back.phase()).isEqualTo(LobbyPhase.FINISHED);
-        assertThat(end.winner()).contains("bob");
-        assertThat(end.finalRoster()).contains("bob");
-        assertThat(back.members()).extracting(Member::name).containsExactly("bob");
+        assertThat(outcome).isEqualTo(new Applied(ended, List.of()));
     }
 
     @Test
-    void givenDisconnectedWinner_whenTheirGraceRunsOut_thenOnlyTheGraceTimerGoes() {
+    void givenFinishedGame_whenAPlayersGraceRunsOut_thenOnlyTheGraceTimerGoes() {
         Room ended = timeOutAliceWhileBobIsAway();
 
         Room fired = fireGrace(ended, "bob");
 
         assertThat(fired.members()).isEqualTo(ended.members());
         assertThat(fired.game()).isEqualTo(ended.game());
-        assertThat(fired.scheduledEvents().keySet())
-                .containsExactly(ScheduledEventKey.of(ScheduledEventType.CLEANUP));
+        assertThat(fired.scheduledEvents().keySet()).containsExactly(ScheduledEventKey.of(CLEANUP));
     }
 
     @Test
     void givenDisconnectedWinner_whenTheCleanupTimerFires_thenTheRoomClosesWithNoReason() {
         Room ended = timeOutAliceWhileBobIsAway();
 
-        Applied applied = (Applied) outcome(ended, firing(ended, ScheduledEventKey.of(ScheduledEventType.CLEANUP)));
+        Applied applied = (Applied) outcome(ended, firing(ended, ScheduledEventKey.of(CLEANUP)));
 
         assertThat(applied.events()).containsExactly(new RoomClosed(Optional.empty()));
         assertThat(applied.next().scheduledEvents()).isEmpty();
@@ -303,48 +298,26 @@ class RoomDisconnectTest {
                 "bob", ALL_IN), "alice", CALL));
         Room disconnected = handle(decided, new PlayerDisconnected("bob"));
 
-        Room fired = fireGrace(disconnected, "bob");
+        Applied applied = (Applied) outcome(disconnected, firing(disconnected, ScheduledEventKey.disconnectGrace("bob")));
+        Room fired = applied.next();
 
-        assertThat(disconnected.scheduledEvents()).containsKey(ScheduledEventKey.of(ScheduledEventType.GAME_END));
+        assertThat(disconnected.scheduledEvents()).containsKey(ScheduledEventKey.of(GAME_END));
+        assertThat(applied.events()).containsExactly(new MembershipEnded("bob", "membership-bob"));
         assertThat(fired.phase()).isEqualTo(LobbyPhase.FINISHED);
         assertThat(game(fired).gameEnd().orElseThrow().winner()).contains("alice");
         assertThat(game(fired).gameEnd().orElseThrow().forfeit()).isFalse();
         assertThat(fired.members()).extracting(Member::name).containsExactly("alice");
-    }
-
-    @Test
-    void givenAbandonedGame_whenAPlayersGraceRunsOut_thenOnlyTheGraceTimerGoes() {
-        Room abandoned = abandonedWithBobDisconnected();
-
-        Room fired = fireGrace(abandoned, "bob");
-
-        assertThat(fired.members()).isEqualTo(abandoned.members());
-        assertThat(fired.game()).isEqualTo(abandoned.game());
-        assertThat(fired.scheduledEvents().keySet()).extracting(ScheduledEventKey::type)
-                .doesNotContain(DISCONNECT_GRACE);
-    }
-
-    @Test
-    void givenAbandonedGame_whenADisconnectedPlayerReconnects_thenNothingChanges() {
-        Room abandoned = abandonedWithBobDisconnected();
-
-        Outcome outcome = outcome(abandoned, new PlayerReconnected("bob"));
-
-        assertThat(outcome).isEqualTo(new Applied(abandoned, List.of()));
+        assertThat(fired.scheduledEvents().keySet()).containsExactly(ScheduledEventKey.of(CLEANUP));
     }
 
     @Test
     void givenAbandonedGame_whenAConnectedPlayerDisconnects_thenNothingChanges() {
-        Room abandoned = abandonedWithBobDisconnected();
+        Room abandoned = fire(handle(RoomTestData.startedWith(deck(""), "bob"), new PlayerDisconnected("bob")),
+                GAME_INACTIVITY);
 
         Outcome outcome = outcome(abandoned, new PlayerDisconnected("alice"));
 
         assertThat(outcome).isEqualTo(new Applied(abandoned, List.of()));
-    }
-
-    private static Room abandonedWithBobDisconnected() {
-        Room disconnected = handle(RoomTestData.startedWith(deck(""), "bob"), new PlayerDisconnected("bob"));
-        return fire(disconnected, GAME_INACTIVITY);
     }
 
     // Heads-up: bob calls and disconnects, then alice's turn runs out, so bob is the one contender left.

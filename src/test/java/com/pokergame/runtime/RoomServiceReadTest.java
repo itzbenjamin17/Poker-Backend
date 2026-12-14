@@ -1,13 +1,13 @@
 package com.pokergame.runtime;
 
-import static com.pokergame.runtime.RuntimeTestData.assertRejected;
 import static com.pokergame.runtime.RuntimeTestData.GAME_END_DISPLAY;
 import static com.pokergame.runtime.RuntimeTestData.LOBBY_INACTIVITY;
 import static com.pokergame.runtime.RuntimeTestData.START;
 import static com.pokergame.runtime.RuntimeTestData.TIMINGS;
+import static com.pokergame.runtime.RuntimeTestData.assertRejected;
 import static com.pokergame.runtime.RuntimeTestData.buildRuntime;
-import static com.pokergame.runtime.RuntimeTestData.requireOk;
 import static com.pokergame.runtime.RuntimeTestData.buildSettings;
+import static com.pokergame.runtime.RuntimeTestData.requireOk;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.pokergame.room.RejectionCode;
@@ -62,6 +62,33 @@ class RoomServiceReadTest {
         assertRejected(result, RejectionCode.ROOM_EXPIRED);
         assertThat(runtime.disk().wasDeleted(alice.roomId())).isTrue();
         assertThat(runtime.timers().getRunning(alice.roomId())).isEmpty();
+    }
+
+    @Test
+    void givenAStaleMembership_whenReadingPublicPrivateOrReview_thenMembershipEnded() {
+        Caller.Player alice = runtime.startHeadsUp("Friday Night").alice();
+        Caller.Player stale = new Caller.Player("alice", alice.roomId(), "old-membership");
+
+        assertRejected(service.readPublicState(alice.roomId(), stale), RejectionCode.MEMBERSHIP_ENDED);
+        assertRejected(service.readPrivateState(alice.roomId(), stale), RejectionCode.MEMBERSHIP_ENDED);
+        assertRejected(service.readGameEndReview(alice.roomId(), stale), RejectionCode.MEMBERSHIP_ENDED);
+    }
+
+    @Test
+    void givenAnExpiredLobby_whenReadingPublicPrivateOrReview_thenRoomExpiredAndTheLobbyCloses() {
+        Caller.Player publicRoom = runtime.createRoom(buildSettings("Public Expired"));
+        Caller.Player privateRoom = runtime.createRoom(buildSettings("Private Expired"));
+        Caller.Player reviewRoom = runtime.createRoom(buildSettings("Review Expired"));
+        runtime.advance(LOBBY_INACTIVITY);
+
+        assertRejected(service.readPublicState(publicRoom.roomId(), publicRoom), RejectionCode.ROOM_EXPIRED);
+        assertThat(runtime.disk().wasDeleted(publicRoom.roomId())).isTrue();
+
+        assertRejected(service.readPrivateState(privateRoom.roomId(), privateRoom), RejectionCode.ROOM_EXPIRED);
+        assertThat(runtime.disk().wasDeleted(privateRoom.roomId())).isTrue();
+
+        assertRejected(service.readGameEndReview(reviewRoom.roomId(), reviewRoom), RejectionCode.ROOM_EXPIRED);
+        assertThat(runtime.disk().wasDeleted(reviewRoom.roomId())).isTrue();
     }
 
     @Test

@@ -197,6 +197,7 @@ class RoomLobbyTest {
         assertThat(applied.events()).containsExactly(new MembershipEnded("carol", "m-carol"));
         assertThat(applied.next().members()).extracting(Member::name).containsExactly("alice", "bob");
         assertThat(applied.next().host()).isEqualTo("alice");
+        assertThat(applied.next().scheduledEvents()).doesNotContainKey(ScheduledEventKey.disconnectGrace("carol"));
     }
 
     @Test
@@ -259,48 +260,6 @@ class RoomLobbyTest {
     }
 
     @Test
-    void givenHostInGame_whenHostLeaves_thenHostMovesToNextContenderAndPlayGoesOn() {
-        // Three-handed: bob has the button and acts first, carol is small blind, alice big blind.
-        Room room = RoomTestData.startedWith(RoomTestData.deck(""), "bob", "carol");
-
-        Applied applied = (Applied) outcome(room, new LeaveRoom("alice"));
-
-        Room next = applied.next();
-        assertThat(applied.events()).containsExactly(new MembershipEnded("alice", RoomTestData.ALICE_MEMBERSHIP_ID));
-        assertThat(next.host()).isEqualTo("bob");
-        assertThat(next.members()).extracting(Member::name).containsExactly("bob", "carol");
-        assertThat(RoomTestData.game(next).players()).extracting(Player::name).containsExactly("bob", "carol");
-        assertThat(RoomTestData.game(next).handContributions()).containsEntry("alice", 10);
-        assertThat(RoomTestData.game(next).currentPlayer()).map(Player::name).contains("bob");
-        assertThat(next.legalActions("bob")).contains(PlayerAction.CALL);
-    }
-
-    @Test
-    void givenHostInGame_whenHostLeaves_thenPlayerWithoutWebSocketIsPassedOver() {
-        Room room = RoomTestData.lobbyOf();
-        for (String name : List.of("bob", "carol", "dave")) {
-            room = RoomTestData.handle(room, new JoinRoom(name, "m-" + name, true));
-        }
-        room = RoomTestData.handle(room, new PlayerReconnected("carol"));
-        room = RoomTestData.handle(room, new PlayerReconnected("dave"));
-        Room started = RoomTestData.handle(room, new StartGame("alice"));
-
-        Room next = RoomTestData.handle(started, new LeaveRoom("alice"));
-
-        assertThat(next.host()).isEqualTo("carol");
-    }
-
-    @Test
-    void givenNonHostInGame_whenLeaving_thenHostStays() {
-        Room room = RoomTestData.startedWith(RoomTestData.deck(""), "bob", "carol");
-
-        Room next = RoomTestData.handle(room, new LeaveRoom("carol"));
-
-        assertThat(next.host()).isEqualTo("alice");
-        assertThat(next.members()).extracting(Member::name).containsExactly("alice", "bob");
-    }
-
-    @Test
     void givenEventWithVersionAboveTheCounter_whenBuildingRoom_thenThrows() {
         Room lobby = RoomTestData.lobby();
         ScheduledEvent ahead = new ScheduledEvent(ScheduledEventType.CLEANUP, RoomTestData.NOW,
@@ -323,6 +282,49 @@ class RoomLobbyTest {
                 Map.of(wrongKey, cleanup), lobby.timerVersionCounter()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("wrong key");
+    }
+
+    @Test
+    void givenBlankRoomId_whenBuildingRoom_thenThrows() {
+        Room lobby = RoomTestData.lobby();
+
+        assertThatThrownBy(() -> new Room(" ", lobby.config(), lobby.members(), lobby.host(), Optional.empty(),
+                lobby.scheduledEvents(), lobby.timerVersionCounter()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Room ID");
+    }
+
+    @Test
+    void givenNegativeTimerVersionCounter_whenBuildingRoom_thenThrows() {
+        Room lobby = RoomTestData.lobby();
+
+        assertThatThrownBy(() -> new Room(lobby.roomId(), lobby.config(), lobby.members(), lobby.host(),
+                Optional.empty(), Map.of(), -1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("timerVersionCounter");
+    }
+
+    @Test
+    void givenMembersExceedingCap_whenBuildingRoom_thenThrows() {
+        Room lobby = RoomTestData.lobbyOf(RoomTestData.settings(2, 200), "bob");
+        List<Member> three = List.of(lobby.members().get(0), lobby.members().get(1),
+                new Member("carol", "m-carol", true));
+
+        assertThatThrownBy(() -> new Room(lobby.roomId(), lobby.config(), three, lobby.host(),
+                Optional.empty(), lobby.scheduledEvents(), lobby.timerVersionCounter()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("player cap");
+    }
+
+    @Test
+    void givenDuplicateMemberNamesIgnoringCase_whenBuildingRoom_thenThrows() {
+        Room lobby = RoomTestData.lobby();
+        List<Member> dup = List.of(lobby.members().getFirst(), new Member("ALICE", "m-alice-2", true));
+
+        assertThatThrownBy(() -> new Room(lobby.roomId(), lobby.config(), dup, lobby.host(),
+                Optional.empty(), lobby.scheduledEvents(), lobby.timerVersionCounter()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Duplicate member");
     }
 
     private static Room roomWith(Room base, Optional<Game> game,

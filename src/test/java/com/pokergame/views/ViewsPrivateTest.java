@@ -71,10 +71,12 @@ class ViewsPrivateTest {
 
     @Test
     void givenPlayerWhoFolded_whenBuildingPrivateView_thenTheyStillSeeTheirOwnCards() {
-        Room room = buildStartedGame(deck("AS KD"), "bob", "carol");
-        room = ViewsTestData.act(room, game(room).currentPlayer().orElseThrow().name(), PlayerAction.FOLD);
+        Room room = buildStartedGame(deck("2C 3D AS KD"), "bob", "carol");
+        String folder = game(room).currentPlayer().orElseThrow().name();
+        room = ViewsTestData.act(room, folder, PlayerAction.FOLD);
 
-        assertThat(Views.privateView(room, "alice").holeCards()).containsExactly("AS", "KD");
+        assertThat(ViewsTestData.player(room, folder).folded()).isTrue();
+        assertThat(Views.privateView(room, folder).holeCards()).containsExactly("AS", "KD");
     }
 
     @Test

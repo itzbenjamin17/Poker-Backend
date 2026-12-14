@@ -8,6 +8,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A {@link DeckSource} that hands out the decks it was given, in order, then a deck in a fixed order. It can also
@@ -18,14 +20,38 @@ final class StackedDeckSource implements DeckSource {
     private final Deque<Deck> stacked = new ArrayDeque<>();
     private boolean broken;
     private boolean oneFailureLeft;
+    private BlockingShuffle nextBlocking;
 
     @Override
-    public synchronized Deck shuffle() {
-        if (broken || oneFailureLeft) {
-            oneFailureLeft = false;
-            throw new IllegalStateException("No randomness left.");
+    public Deck shuffle() {
+        BlockingShuffle blocking;
+        Deck nextDeck;
+        synchronized (this) {
+            if (broken || oneFailureLeft) {
+                oneFailureLeft = false;
+                throw new IllegalStateException("No randomness left.");
+            }
+            blocking = nextBlocking;
+            nextBlocking = null;
+            nextDeck = stacked.isEmpty() ? buildDeck("") : stacked.removeFirst();
         }
-        return stacked.isEmpty() ? buildDeck("") : stacked.removeFirst();
+        if (blocking != null) {
+            blocking.entered().countDown();
+            try {
+                if (!blocking.release().await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("Timed out waiting to release blocked shuffle");
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while blocking shuffle", ex);
+            }
+        }
+        return nextDeck;
+    }
+
+    /** Signals {@code entered} and waits for {@code release} on the next {@link #shuffle()} call. */
+    synchronized void blockNextShuffle(CountDownLatch entered, CountDownLatch release) {
+        nextBlocking = new BlockingShuffle(entered, release);
     }
 
     /** Hands out a deck that deals {@code firstCards} first on the next shuffle. */
@@ -47,7 +73,7 @@ final class StackedDeckSource implements DeckSource {
      * A deck that deals the given cards first, then the rest of a 52-card deck in a fixed order. Cards are written
      * as rank then suit, for example {@code "AS KD 10H 2C"}.
      */
-    static Deck buildDeck(String firstCards) {
+    private static Deck buildDeck(String firstCards) {
         List<Card> cards = new ArrayList<>();
         for (String token : firstCards.trim().split("\\s+")) {
             if (!token.isEmpty()) {
@@ -84,5 +110,8 @@ final class StackedDeckSource implements DeckSource {
             }
         }
         throw new IllegalArgumentException("Unknown rank in " + token);
+    }
+
+    private record BlockingShuffle(CountDownLatch entered, CountDownLatch release) {
     }
 }

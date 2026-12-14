@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.pokergame.testutil.MutableClock;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -24,6 +25,7 @@ import tools.jackson.databind.ObjectMapper;
  * Shared web slice for {@link RoomController} and {@link GameController}: the real filters and a real runtime behind
  * MockMvc, with a clock the tests can move. Both controller ITs extend it, so they share one cached context.
  */
+@Tag("integration")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         properties = "poker.rate-limiting.enabled=true")
 @AutoConfigureMockMvc

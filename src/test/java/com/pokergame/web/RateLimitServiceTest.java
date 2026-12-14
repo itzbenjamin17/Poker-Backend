@@ -247,7 +247,7 @@ class RateLimitServiceTest {
 
     @Test
     @DisplayName("should phrase the wait in seconds or rounded-up minutes")
-    void retryMessageUsesReadableUnits() {
+    void givenRetryAfterSeconds_whenBuildingTooManyRequestsMessage_thenReadableUnitsAreUsed() {
         assertThat(RateLimitService.tooManyRequestsMessage(1))
                 .isEqualTo("Too many requests. Please try again in 1 second.");
         assertThat(RateLimitService.tooManyRequestsMessage(40))

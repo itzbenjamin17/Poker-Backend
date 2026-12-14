@@ -13,6 +13,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 import com.pokergame.persistence.PersistenceException;
+import com.pokergame.room.GameEnd;
+import com.pokergame.room.GameEndReason;
 import com.pokergame.room.LobbyPhase;
 import com.pokergame.room.Member;
 import com.pokergame.room.PlayerAction;
@@ -121,6 +123,9 @@ class RoomServiceStartupTest {
 
         Room room = after.disk().findSaved(roomId).orElseThrow();
         assertThat(room.phase()).isEqualTo(LobbyPhase.FINISHED);
+        GameEnd gameEnd = room.game().orElseThrow().gameEnd().orElseThrow();
+        assertThat(gameEnd.forfeit()).isTrue();
+        assertThat(gameEnd.reason()).contains(GameEndReason.TURN_TIMEOUT);
     }
 
     @Test
@@ -206,6 +211,9 @@ class RoomServiceStartupTest {
         assertThat(after.service().isRecoveryFinished()).isTrue();
         assertThat(after.disk().wasQuarantined(alice.roomId())).isFalse();
         assertThat(after.faults().unsavedRoomIds()).containsExactly(alice.roomId());
+        assertThat(after.timers().getRunning(alice.roomId())).isEmpty();
+        assertThat(after.service().findRoomId("Friday Night")).isEmpty();
+        assertRejected(after.service().readRoom(alice.roomId(), alice), RejectionCode.ROOM_NOT_FOUND);
     }
 
     @Test
@@ -223,17 +231,20 @@ class RoomServiceStartupTest {
 
     @Test
     void givenTwoSavedOpenRoomsWithTheSameName_whenTheServerStarts_thenTheFirstLoadedKeepsTheName() {
-        String first = before.createRoom(buildSettings("Friday Night")).roomId();
+        Caller.Player firstPlayer = before.createRoom(buildSettings("Friday Night"));
         TestRuntime elsewhere = buildRuntime();
-        String second = elsewhere.createRoom(buildSettings("FRIDAY NIGHT")).roomId();
-        before.disk().save(second, elsewhere.disk().findSaved(second).orElseThrow());
-        List<String> loadOrder = sortInLoadOrder(first, second);
+        Caller.Player secondPlayer = elsewhere.createRoom(buildSettings("FRIDAY NIGHT"));
+        before.disk().save(secondPlayer.roomId(), elsewhere.disk().findSaved(secondPlayer.roomId()).orElseThrow());
+        List<String> loadOrder = sortInLoadOrder(firstPlayer.roomId(), secondPlayer.roomId());
+        Caller.Player secondLoaded = loadOrder.get(1).equals(firstPlayer.roomId()) ? firstPlayer : secondPlayer;
         TestRuntime after = before.restartAfter(DOWNTIME);
 
         after.service().start();
 
         assertThat(after.service().findRoomId("friday night")).contains(loadOrder.get(0));
         assertThat(after.disk().findSaved(loadOrder.get(1))).isPresent();
+        assertThat(requireOk(after.service().readRoom(loadOrder.get(1), secondLoaded)).roomName())
+                .isEqualToIgnoringCase("Friday Night");
     }
 
     @Test
@@ -269,6 +280,40 @@ class RoomServiceStartupTest {
         assertThat(after.timers().getRunning(failing)).isEmpty();
         assertThat(after.timers().getRunning(healthy)).isNotEmpty();
         assertThat(after.service().isRecoveryFinished()).isTrue();
+    }
+
+    @Test
+    void givenRoomThatFailsToRestartAndQuarantineFails_whenTheServerStarts_thenRecoveryFinishesAndTheRoomIsRemovedFromMemory() {
+        Caller.Player alice = before.createRoom(buildSettings("Friday Night"));
+        Caller.Player carol = before.createRoom("carol", buildSettings("Saturday Night"));
+        List<String> loadOrder = sortInLoadOrder(alice.roomId(), carol.roomId());
+        Caller.Player failing = loadOrder.get(0).equals(alice.roomId()) ? alice : carol;
+        Caller.Player healthy = loadOrder.get(0).equals(alice.roomId()) ? carol : alice;
+        TestRuntime after = before.restartAfter(DOWNTIME);
+        after.decks().failNextShuffle();
+        after.faults().failQuarantine();
+
+        after.service().start();
+
+        assertThat(after.service().isRecoveryFinished()).isTrue();
+        assertRejected(after.service().readRoom(failing.roomId(), failing), RejectionCode.ROOM_NOT_FOUND);
+        assertThat(after.service().findRoomId(loadOrder.get(0).equals(alice.roomId()) ? "Friday Night" : "Saturday Night"))
+                .isEmpty();
+        requireOk(after.service().readRoom(healthy.roomId(), healthy));
+        assertThat(after.timers().getRunning(healthy.roomId())).isNotEmpty();
+    }
+
+    @Test
+    void givenPublisherFailingDuringRestart_whenTheServerStarts_thenTheRoomRecoversWithoutQuarantine() {
+        Caller.Player alice = before.createRoom(buildSettings("Friday Night"));
+        TestRuntime after = before.restartAfter(DOWNTIME);
+        after.publisher().failSends();
+
+        after.service().start();
+
+        assertThat(after.disk().wasQuarantined(alice.roomId())).isFalse();
+        requireOk(after.service().readRoom(alice.roomId(), alice));
+        assertThat(after.timers().getRunning(alice.roomId())).isNotEmpty();
     }
 
     @Test

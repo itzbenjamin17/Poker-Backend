@@ -3,6 +3,7 @@ package com.pokergame.web;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
+import com.pokergame.testutil.MutableClock;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -39,6 +40,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -59,6 +61,7 @@ import tools.jackson.databind.ObjectMapper;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "poker.rate-limiting.enabled=true")
 @ActiveProfiles("test")
+@Import(ControllerSliceClockConfig.class)
 @DisplayName("HTTP security, rate-limit, and sanitization integration")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class HttpSecurityIT {
@@ -80,6 +83,9 @@ class HttpSecurityIT {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private MutableClock clock;
+
     private HttpClient httpClient;
     private RestClient restClient;
 
@@ -95,6 +101,7 @@ class HttpSecurityIT {
 
     @BeforeEach
     void setUp() {
+        clock.setMillis(System.currentTimeMillis());
         rateLimitService.reset();
     }
 
@@ -124,29 +131,8 @@ class HttpSecurityIT {
         }
 
         @Test
-        @DisplayName("anonymous create and join return bare TokenResponse payloads bound to the issued identity")
-        void anonymousCreateAndJoinIssueJwt() {
-            String roomName = uniqueName("PublicHttpRoom");
-
-            TokenResponse created = createRoom(roomName, "NewPlayer", 6);
-            assertThat(created.roomId()).isNotBlank();
-            assertThat(created.playerName()).isEqualTo("NewPlayer");
-            PlayerPrincipal createdPrincipal = jwtService.parseValidPrincipal(created.token()).orElseThrow();
-            assertThat(createdPrincipal.playerName()).isEqualTo("NewPlayer");
-            assertThat(createdPrincipal.roomId()).isEqualTo(created.roomId());
-
-            TokenResponse joined = joinRoom(roomName, "JoiningPlayer");
-            assertThat(joined.roomId()).isEqualTo(created.roomId());
-            assertThat(joined.playerName()).isEqualTo("JoiningPlayer");
-            PlayerPrincipal joinedPrincipal = jwtService.parseValidPrincipal(joined.token()).orElseThrow();
-            assertThat(joinedPrincipal.playerName()).isEqualTo("JoiningPlayer");
-            assertThat(joinedPrincipal.roomId()).isEqualTo(created.roomId());
-            assertThat(joinedPrincipal.membershipId()).isNotEqualTo(createdPrincipal.membershipId());
-        }
-
-        @Test
         @DisplayName("missing or invalid bearer token returns 401 ProblemDetail JSON")
-        void missingAndInvalidTokensReturn401ProblemDetail() {
+        void givenMissingOrInvalidToken_whenRequestingRoom_thenReturns401ProblemDetail() {
             HttpReply missing = send(HttpMethod.GET, "/api/room/any-room-id", headers -> { }, null);
             assertProblem(missing, HttpStatus.UNAUTHORIZED, UNAUTHENTICATED_DETAIL);
 
@@ -157,7 +143,7 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("Authorization schemes other than Bearer are ignored and never authenticate")
-        void nonBearerAuthorizationIsRejected() {
+        void givenNonBearerAuthorization_whenRequestingRoom_thenReturns401ProblemDetail() {
             TokenResponse host = createRoom(uniqueName("NonBearer"), "Host", 6);
             String uri = "/api/room/" + host.roomId();
 
@@ -177,7 +163,7 @@ class HttpSecurityIT {
         @ParameterizedTest(name = "{0} {1}")
         @MethodSource("protectedEndpoints")
         @DisplayName("protected room and game endpoints reject requests without a bearer token with 401")
-        void missingTokensOnProtectedEndpointsReturn401(HttpMethod method, String uriTemplate) {
+        void givenMissingToken_whenCallingProtectedEndpoint_thenReturns401(HttpMethod method, String uriTemplate) {
             TokenResponse host = createRoom(uniqueName("ProtectedEndpoints"), "TestHost", 6);
 
             HttpReply reply = send(method, uriTemplate.replace("{roomId}", host.roomId()), headers -> { }, null);
@@ -187,7 +173,7 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("only the health endpoint is reachable anonymously")
-        void onlyActuatorHealthIsPublic() {
+        void givenAnonymousCaller_whenRequestingActuator_thenOnlyHealthIsPublic() {
             HttpReply health = send(HttpMethod.GET, "/actuator/health", headers -> { }, null);
             assertThat(health.status()).isEqualTo(HttpStatus.OK);
             assertThat(objectMapper.readTree(health.body()).path("status").asString()).isEqualTo("UP");
@@ -197,151 +183,21 @@ class HttpSecurityIT {
                 assertProblem(other, HttpStatus.UNAUTHORIZED, UNAUTHENTICATED_DETAIL);
             }
         }
-
-        @Test
-        @DisplayName("leave room accepts valid membership JWT and rejects invalid JWT")
-        void validAndInvalidTokensOnLeaveRoom() {
-            String roomName = uniqueName("SecureLeave");
-            TokenResponse host = createRoom(roomName, "TestHost", 6);
-            String roomId = host.roomId();
-            String validToken = joinRoom(roomName, "Leaver").token();
-
-            HttpReply invalid = send(HttpMethod.POST, "/api/room/" + roomId + "/leave",
-                    headers -> headers.setBearerAuth("invalid-token-here"), null);
-            assertProblem(invalid, HttpStatus.UNAUTHORIZED, UNAUTHENTICATED_DETAIL);
-            assertThat(get("/api/room/" + roomId, host.token()).path("players")).hasSize(2);
-
-            HttpReply leave = send(HttpMethod.POST, "/api/room/" + roomId + "/leave",
-                    headers -> headers.setBearerAuth(validToken), null);
-            assertThat(leave.status()).isEqualTo(HttpStatus.NO_CONTENT);
-            assertThat(leave.body()).isEmpty();
-            assertThat(get("/api/room/" + roomId, host.token()).path("players")).hasSize(1);
-        }
-
-        @Test
-        @DisplayName("start game rejects non-host token and succeeds for host with two players")
-        void startGameAuthorization() {
-            String roomName = uniqueName("AuthStartRoom");
-            TokenResponse host = createRoom(roomName, "ActualHost", 6);
-            TokenResponse nonHost = joinRoom(roomName, "NonHostPlayer");
-
-            HttpReply nonHostRejected = send(HttpMethod.POST, "/api/room/" + host.roomId() + "/start-game",
-                    headers -> headers.setBearerAuth(nonHost.token()), null);
-            assertProblem(nonHostRejected, HttpStatus.FORBIDDEN,
-                    "Only the room host can start the game. Please ask the host to start.");
-            assertThat(get("/api/room/" + host.roomId(), host.token()).path("gameStarted").asBoolean()).isFalse();
-
-            HttpReply hostStart = send(HttpMethod.POST, "/api/room/" + host.roomId() + "/start-game",
-                    headers -> headers.setBearerAuth(host.token()), null);
-            assertThat(hostStart.status()).isEqualTo(HttpStatus.NO_CONTENT);
-            assertThat(get("/api/room/" + host.roomId(), host.token()).path("gameStarted").asBoolean()).isTrue();
-        }
-
-        @Test
-        @DisplayName("same player name in room A cannot access room B")
-        void playerInRoomACannotAccessRoomB() {
-            TokenResponse aliceA = createRoom(uniqueName("RoomA"), "Alice", 6);
-            TokenResponse aliceB = createRoom(uniqueName("RoomB"), "Alice", 6);
-
-            HttpReply forbidden = send(HttpMethod.POST, "/api/room/" + aliceB.roomId() + "/leave",
-                    headers -> headers.setBearerAuth(aliceA.token()), null);
-
-            assertProblem(forbidden, HttpStatus.FORBIDDEN, "Token is not valid for this room.");
-            assertThat(get("/api/room/" + aliceB.roomId(), aliceB.token()).path("players")).hasSize(1);
-        }
-
-        @Test
-        @DisplayName("leaving and rejoining retires prior token on both room and game endpoints with 401")
-        void leaveAndRejoinRetiresStaleTokenAcrossRoomAndGameEndpoints() {
-            String roomName = uniqueName("StaleSessionRoom");
-            TokenResponse host = createRoom(roomName, "HostPlayer", 6);
-            String staleToken = joinRoom(roomName, "Alice").token();
-
-            HttpReply leave = send(HttpMethod.POST, "/api/room/" + host.roomId() + "/leave",
-                    headers -> headers.setBearerAuth(staleToken), null);
-            assertThat(leave.status()).isEqualTo(HttpStatus.NO_CONTENT);
-
-            String activeToken = joinRoom(roomName, "Alice").token();
-            assertThat(activeToken).isNotEqualTo(staleToken);
-            String staleMembershipDetail = "Token membership is stale or invalid.";
-
-            HttpReply roomRejected = send(HttpMethod.GET, "/api/room/" + host.roomId(),
-                    headers -> headers.setBearerAuth(staleToken), null);
-            assertProblem(roomRejected, HttpStatus.UNAUTHORIZED, staleMembershipDetail);
-            assertThat(get("/api/room/" + host.roomId(), activeToken).path("roomId").asString())
-                    .isEqualTo(host.roomId());
-
-            HttpReply start = send(HttpMethod.POST, "/api/room/" + host.roomId() + "/start-game",
-                    headers -> headers.setBearerAuth(host.token()), null);
-            assertThat(start.status()).isEqualTo(HttpStatus.NO_CONTENT);
-
-            HttpReply gameRejected = send(HttpMethod.GET, "/api/game/" + host.roomId() + "/state",
-                    headers -> headers.setBearerAuth(staleToken), null);
-            assertProblem(gameRejected, HttpStatus.UNAUTHORIZED, staleMembershipDetail);
-            assertThat(get("/api/game/" + host.roomId() + "/state", activeToken).path("players"))
-                    .anyMatch(player -> "Alice".equals(player.path("name").asString()));
-        }
     }
 
     @Nested
-    @DisplayName("Input sanitization and lifecycle boundaries")
-    class InputSanitizationAndValidation {
+    @DisplayName("Identity and principal boundaries")
+    class IdentityBoundaries {
 
         @Test
-        @DisplayName("HTML tags in room or player names return 400 ProblemDetail and create nothing")
-        void htmlTagsReturn400() {
-            String htmlDetail = "Input contains illegal HTML tags.";
-
-            HttpReply htmlRoom = send(HttpMethod.POST, "/api/room/create", headers -> { },
-                    new CreateRoomRequest("<script>alert('xss')</script>Room", "Player1", 6, 10, 20, 1000, null));
-            assertProblem(htmlRoom, HttpStatus.BAD_REQUEST, htmlDetail);
-
-            HttpReply htmlCreator = send(HttpMethod.POST, "/api/room/create", headers -> { },
-                    new CreateRoomRequest("ValidRoom", "<b>Player</b>", 6, 10, 20, 1000, null));
-            assertProblem(htmlCreator, HttpStatus.BAD_REQUEST, htmlDetail);
-
-            String roomName = uniqueName("JoinSanitize");
-            TokenResponse host = createRoom(roomName, "Host", 6);
-            HttpReply htmlJoiner = send(HttpMethod.POST, "/api/room/join", headers -> { },
-                    new JoinRoomRequest(roomName, "<i>Attacker</i>", null));
-            assertProblem(htmlJoiner, HttpStatus.BAD_REQUEST, htmlDetail);
-
-            assertThat(get("/api/room/" + host.roomId(), host.token()).path("players")).hasSize(1);
-        }
-
-        @Test
-        @DisplayName("colon and whitespace in player names preserve identity safely between storage and JWT")
-        void colonAndWhitespaceNamesSanitizedConsistently() {
+        @DisplayName("colon in player name preserves identity safely between storage and JWT")
+        void givenPlayerNameWithColon_whenCreatingRoom_thenPrincipalIdentityStaysUnambiguous() {
             String spoofedName = "Alice:anything";
             TokenResponse colonData = createRoom(uniqueName("ColonRoom"), spoofedName, 6);
             assertThat(colonData.playerName()).isEqualTo(spoofedName);
             PlayerPrincipal colonPrincipal = jwtService.parseValidPrincipal(colonData.token()).orElseThrow();
             assertThat(colonPrincipal.playerName()).isEqualTo(spoofedName);
             assertThat(colonPrincipal.roomId()).isEqualTo(colonData.roomId());
-
-            TokenResponse spaceData = createRoom(uniqueName("SpaceRoom"), "  Bob  ", 6);
-            assertThat(spaceData.playerName()).isEqualTo("Bob");
-            PlayerPrincipal spacePrincipal = jwtService.parseValidPrincipal(spaceData.token()).orElseThrow();
-            assertThat(spacePrincipal.playerName()).isEqualTo("Bob");
-        }
-
-        @Test
-        @DisplayName("late joins and duplicate start-game calls return 400 ProblemDetail")
-        void joinAndDoubleStartAfterStartReturn400() {
-            String roomName = uniqueName("StartedBoundary");
-            TokenResponse host = createRoom(roomName, "Host", 6);
-            joinRoom(roomName, "Player2");
-            String startUri = "/api/room/" + host.roomId() + "/start-game";
-            assertThat(send(HttpMethod.POST, startUri, headers -> headers.setBearerAuth(host.token()), null).status())
-                    .isEqualTo(HttpStatus.NO_CONTENT);
-
-            HttpReply lateJoin = send(HttpMethod.POST, "/api/room/join", headers -> { },
-                    new JoinRoomRequest(roomName, "LateComer", null));
-            assertProblem(lateJoin, HttpStatus.BAD_REQUEST, "Cannot join room. The game has already started.");
-
-            HttpReply secondStart = send(HttpMethod.POST, startUri,
-                    headers -> headers.setBearerAuth(host.token()), null);
-            assertProblem(secondStart, HttpStatus.BAD_REQUEST, "Game has already started for this room.");
         }
     }
 
@@ -353,7 +209,7 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("oversized payload returns 413 ProblemDetail before rate limiting or JWT validation runs")
-        void oversizedPayloadRejectedWith413BeforeRateLimitAndJwt() {
+        void givenOversizedPayload_whenCreatingRoom_thenReturns413BeforeRateLimitAndJwt() {
             String largeBody = "{\"roomName\":\"" + "A".repeat(OVERSIZED_NAME_LENGTH) + "\"}";
 
             // More oversized requests than the REST bucket holds, all with a malformed JWT: if the payload filter
@@ -371,7 +227,7 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("chunked oversized body without Content-Length returns 413 ProblemDetail, not 400")
-        void chunkedOversizedBodyReturns413() throws Exception {
+        void givenChunkedOversizedBody_whenCreatingRoom_thenReturns413() throws Exception {
             byte[] oversized = ("{\"roomName\":\"" + "A".repeat(OVERSIZED_NAME_LENGTH) + "\"}")
                     .getBytes(StandardCharsets.UTF_8);
 
@@ -389,7 +245,7 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("chunked body within the size limit is still delivered intact to the controller")
-        void chunkedBodyWithinLimitCreatesRoom() throws Exception {
+        void givenChunkedBodyWithinLimit_whenCreatingRoom_thenCreatesRoom() throws Exception {
             String roomName = uniqueName("ChunkedRoom");
             byte[] body = objectMapper.writeValueAsBytes(
                     new CreateRoomRequest(roomName, "ChunkedHost", 6, 10, 20, 1000, null));
@@ -405,7 +261,7 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("rate limit rejection returns 429 ProblemDetail before JWT validation runs")
-        void rateLimitExhaustionReturns429BeforeJwtValidation() {
+        void givenExhaustedRateLimit_whenCreatingRoom_thenReturns429BeforeJwtValidation() {
             CreateRoomRequest invalid = new CreateRoomRequest("A".repeat(51), "Player", 6, 10, 20, 1000, null);
 
             for (int i = 0; i < RateLimitService.REST_CAPACITY; i++) {
@@ -422,6 +278,9 @@ class HttpSecurityIT {
             assertThat(retryAfter).isNotNull();
             assertProblem(rateLimited, HttpStatus.TOO_MANY_REQUESTS,
                     RateLimitService.tooManyRequestsMessage(Long.parseLong(retryAfter)));
+
+            clock.advanceByMillis(Long.parseLong(retryAfter) * 1_000L);
+            assertThat(createRoom(uniqueName("RefilledRoom"), "Host", 6).roomId()).isNotBlank();
         }
 
         private HttpResponse<String> sendChunkedCreate(byte[] body) throws Exception {
@@ -444,7 +303,7 @@ class HttpSecurityIT {
         @Test
         @DisplayName("preflight from an allowed origin is answered without a token and advertises POST and the auth "
                 + "headers")
-        void allowedOriginPreflightIsAccepted() {
+        void givenAllowedOrigin_whenSendingPreflight_thenReturnsCorsHeaders() {
             HttpReply preflight = send(HttpMethod.OPTIONS, "/api/room/create", headers -> {
                 headers.set(HttpHeaders.ORIGIN, ALLOWED_ORIGIN);
                 headers.set(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST");
@@ -462,7 +321,7 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("preflight requests do not use up the room creation rate limit")
-        void preflightsDoNotConsumeTheRoomCreationAllowance() {
+        void givenManyPreflights_whenCreatingRoom_thenRateLimitIsUntouched() {
             for (int i = 0; i <= RateLimitService.REST_CAPACITY; i++) {
                 HttpReply preflight = send(HttpMethod.OPTIONS, "/api/room/create", headers -> {
                     headers.set(HttpHeaders.ORIGIN, ALLOWED_ORIGIN);
@@ -478,7 +337,7 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("preflight from a disallowed origin is rejected with no CORS grant headers")
-        void disallowedOriginPreflightIsRejected() {
+        void givenDisallowedOrigin_whenSendingPreflight_thenReturnsForbidden() {
             HttpReply preflight = send(HttpMethod.OPTIONS, "/api/room/create", headers -> {
                 headers.set(HttpHeaders.ORIGIN, DISALLOWED_ORIGIN);
                 headers.set(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST");
@@ -490,7 +349,7 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("preflight from an allowed origin for a method outside GET, POST, OPTIONS is rejected")
-        void disallowedMethodPreflightIsRejected() {
+        void givenDisallowedMethod_whenSendingPreflight_thenReturnsForbidden() {
             HttpReply preflight = send(HttpMethod.OPTIONS, "/api/room/create", headers -> {
                 headers.set(HttpHeaders.ORIGIN, ALLOWED_ORIGIN);
                 headers.set(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "DELETE");
@@ -503,7 +362,7 @@ class HttpSecurityIT {
         @Test
         @DisplayName("actual cross-origin request from an allowed origin is granted and exposes the Authorization "
                 + "header")
-        void allowedOriginActualRequestExposesAuthorizationHeader() {
+        void givenAllowedOrigin_whenSendingActualRequest_thenExposesAuthorizationHeader() {
             HttpReply created = send(HttpMethod.POST, "/api/room/create",
                     headers -> headers.set(HttpHeaders.ORIGIN, ALLOWED_ORIGIN),
                     new CreateRoomRequest(uniqueName("CorsRoom"), "CorsHost", 6, 10, 20, 1000, null));
@@ -517,7 +376,7 @@ class HttpSecurityIT {
         @Test
         @DisplayName("actual cross-origin request from a disallowed origin is rejected and never reaches the "
                 + "controller")
-        void disallowedOriginActualRequestIsRejected() {
+        void givenDisallowedOrigin_whenSendingActualRequest_thenReturnsForbiddenWithoutCreatingRoom() {
             String roomName = uniqueName("CorsBlocked");
 
             HttpReply blocked = send(HttpMethod.POST, "/api/room/create",
@@ -532,13 +391,13 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("WebSocket handshake from an allowed origin is upgraded")
-        void allowedOriginHandshakeIsUpgraded() throws IOException {
+        void givenAllowedOrigin_whenHandshakingWebSocket_thenUpgrades() throws IOException {
             assertThat(sendWebSocketHandshake(ALLOWED_ORIGIN)).isEqualTo(101);
         }
 
         @Test
         @DisplayName("WebSocket handshake from a disallowed origin is rejected with 403")
-        void disallowedOriginHandshakeRejected() throws IOException {
+        void givenDisallowedOrigin_whenHandshakingWebSocket_thenReturnsForbidden() throws IOException {
             assertThat(sendWebSocketHandshake(DISALLOWED_ORIGIN)).isEqualTo(403);
         }
 
@@ -571,15 +430,14 @@ class HttpSecurityIT {
 
         @Test
         @DisplayName("concurrent HTTP joins respect maxPlayers capacity without oversubscription")
-        void concurrentJoinsRespectMaxPlayersCap() throws Exception {
+        void givenConcurrentJoins_whenReachingCapacity_thenRespectsMaxPlayersCap() throws Exception {
             String roomName = uniqueName("ConcurrentCap");
             TokenResponse host = createRoom(roomName, "Host", 2);
             int attempts = 5; // Within the REST /api/room/join limit (RateLimitService.REST_CAPACITY per minute)
             CyclicBarrier ready = new CyclicBarrier(attempts);
             List<Future<String>> outcomes = new ArrayList<>();
 
-            ExecutorService executor = Executors.newFixedThreadPool(attempts);
-            try {
+            try (ExecutorService executor = Executors.newFixedThreadPool(attempts)) {
                 for (int i = 0; i < attempts; i++) {
                     String player = "Player" + i;
                     outcomes.add(executor.submit(() -> {
@@ -606,8 +464,6 @@ class HttpSecurityIT {
                 assertThat(room.path("players")).hasSize(2);
                 assertThat(room.path("players")).extracting(p -> p.path("name").asString())
                         .containsExactlyInAnyOrder("Host", admitted.getFirst());
-            } finally {
-                executor.shutdownNow();
             }
         }
     }

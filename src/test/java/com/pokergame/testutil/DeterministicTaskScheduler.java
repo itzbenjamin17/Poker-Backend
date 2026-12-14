@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Delayed;
@@ -38,16 +39,12 @@ public final class DeterministicTaskScheduler implements TaskScheduler {
      * @param future    cancellable future handle returned to the caller
      */
     public record ScheduledTask(Runnable task, Instant startTime, ScheduledFuture<?> future) {
-
-        /** Returns whether this task's future was cancelled before execution. */
-        public boolean isCancelled() {
-            return future.isCancelled();
-        }
     }
 
     private final Clock clock;
     private final List<ScheduledTask> tasks = new CopyOnWriteArrayList<>();
     private final AtomicBoolean rejectNext = new AtomicBoolean(false);
+    private final AtomicReference<RuntimeException> nextFailure = new AtomicReference<>();
     private final AtomicReference<Runnable> nextScheduleHook = new AtomicReference<>();
 
     /**
@@ -77,6 +74,10 @@ public final class DeterministicTaskScheduler implements TaskScheduler {
         requireNonNull(startTime, "startTime must not be null");
         if (rejectNext.compareAndSet(true, false)) {
             throw new TaskRejectedException("Scheduler configured to reject next task");
+        }
+        RuntimeException failure = nextFailure.getAndSet(null);
+        if (failure != null) {
+            throw failure;
         }
 
         DeterministicScheduledFuture future = new DeterministicScheduledFuture(clock, startTime);
@@ -127,18 +128,6 @@ public final class DeterministicTaskScheduler implements TaskScheduler {
      */
     public int runDueTasks() {
         return runDueTasks(clock.instant());
-    }
-
-    /**
-     * Runs all pending non-cancelled tasks whose scheduled instant is at or before {@code targetClock}'s
-     * current instant.
-     *
-     * @param targetClock clock supplying the current instant
-     * @return number of tasks executed
-     */
-    public int runDueTasks(Clock targetClock) {
-        requireNonNull(targetClock, "targetClock must not be null");
-        return runDueTasks(targetClock.instant());
     }
 
     /**
@@ -227,12 +216,12 @@ public final class DeterministicTaskScheduler implements TaskScheduler {
     }
 
     /**
-     * Clears all recorded tasks, hooks, and rejection state.
+     * Returns the {@code mayInterruptIfRunning} flag passed to the first successful cancellation of {@code entry},
+     * or empty if {@code entry} has not been cancelled.
      */
-    public void clear() {
-        tasks.clear();
-        rejectNext.set(false);
-        nextScheduleHook.set(null);
+    public Optional<Boolean> cancelMayInterrupt(ScheduledTask entry) {
+        requireNonNull(entry, "entry must not be null");
+        return Optional.ofNullable(((DeterministicScheduledFuture) entry.future()).cancelMayInterrupt());
     }
 
     /**
@@ -243,6 +232,16 @@ public final class DeterministicTaskScheduler implements TaskScheduler {
      */
     public void setRejectNext(boolean reject) {
         rejectNext.set(reject);
+    }
+
+    /**
+     * Configures the next {@link #schedule(Runnable, Instant)} call to throw {@code failure} before
+     * recording any task (auto-resets after one failure).
+     *
+     * @param failure exception to throw once, or {@code null} to disarm
+     */
+    public void setNextFailure(RuntimeException failure) {
+        nextFailure.set(failure);
     }
 
     /**
@@ -265,6 +264,7 @@ public final class DeterministicTaskScheduler implements TaskScheduler {
         private final Clock clock;
         private final Instant startTime;
         private final AtomicInteger state = new AtomicInteger(PENDING);
+        private final AtomicReference<Boolean> cancelMayInterrupt = new AtomicReference<>();
 
         private DeterministicScheduledFuture(Clock clock, Instant startTime) {
             this.clock = clock;
@@ -273,6 +273,10 @@ public final class DeterministicTaskScheduler implements TaskScheduler {
 
         private boolean isPending() {
             return state.get() == PENDING;
+        }
+
+        private Boolean cancelMayInterrupt() {
+            return cancelMayInterrupt.get();
         }
 
         private boolean tryStart() {
@@ -285,7 +289,11 @@ public final class DeterministicTaskScheduler implements TaskScheduler {
 
         @Override
         public boolean cancel(boolean mayInterruptIfRunning) {
-            return state.compareAndSet(PENDING, CANCELLED);
+            if (state.compareAndSet(PENDING, CANCELLED)) {
+                cancelMayInterrupt.set(mayInterruptIfRunning);
+                return true;
+            }
+            return false;
         }
 
         @Override

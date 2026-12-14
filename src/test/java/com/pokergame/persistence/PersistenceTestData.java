@@ -38,8 +38,8 @@ import javax.crypto.spec.SecretKeySpec;
 final class PersistenceTestData {
 
     static final String PASSWORD_HASH = "$2a$10$secretPasswordHashValue";
-    static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
-    static final RoomTimings TIMINGS = new RoomTimings(
+    private static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
+    private static final RoomTimings TIMINGS = new RoomTimings(
             Duration.ofSeconds(20), Duration.ZERO, Duration.ofSeconds(30), Duration.ofSeconds(60),
             Duration.ofSeconds(4), Duration.ofSeconds(6), Duration.ofMinutes(15), Duration.ofMinutes(2),
             Duration.ofMinutes(30));
@@ -154,38 +154,63 @@ final class PersistenceTestData {
         return handle(room, new RoomCommand.ClaimWin("alice"));
     }
 
-    /** Handles a command at {@link #NOW} with an unstacked deck and returns the next room. */
-    static Room handle(Room room, RoomCommand command) {
+    /** A heads-up game won at showdown with all chips (so {@code GameEnd.reason} is empty). */
+    static Room buildChipLeaderWin(String roomId) {
+        Room room = buildLobby(roomId, "bob");
+        room = handle(room, new RoomCommand.PlayerReconnected("bob"));
+        room = handle(room, new RoomCommand.StartGame("alice"), buildDeck("AS AD 2C 7D KH 9S 4C 3D 8H"));
+        room = act(act(room, "bob", PlayerAction.ALL_IN), "alice", PlayerAction.CALL);
+        while (room.autoAdvancing()) {
+            room = fire(room, ScheduledEventType.AUTO_ADVANCE);
+        }
+        return fire(room, ScheduledEventType.GAME_END);
+    }
+
+    /** A second-hand all-in showdown with uneven stacks, producing an uncalled refund in {@code HandPayout.refunds}. */
+    static Room buildRefundedShowdown(String roomId) {
+        Room room = buildLobby(roomId, "bob");
+        room = handle(room, new RoomCommand.PlayerReconnected("bob"));
+        room = handle(room, new RoomCommand.StartGame("alice"), buildDeck(""));
+        room = act(room, "bob", PlayerAction.FOLD);
+        room = handle(room, new RoomCommand.PlayerReady("alice"));
+        room = handle(room, new RoomCommand.PlayerReady("bob"), buildDeck("2C 7D AS AH KD QC 9S 4H 3C"));
+        room = act(act(room, "alice", PlayerAction.ALL_IN), "bob", PlayerAction.CALL);
+        while (room.autoAdvancing()) {
+            room = fire(room, ScheduledEventType.AUTO_ADVANCE);
+        }
+        return room;
+    }
+
+    private static Room handle(Room room, RoomCommand command) {
         return handle(room, command, buildDeck(""));
     }
 
-    /** Handles a command at {@link #NOW} and returns the next room, failing if it was refused. */
-    static Room handle(Room room, RoomCommand command, Deck deck) {
+    private static Room handle(Room room, RoomCommand command, Deck deck) {
         return requireApplied(room.handle(command, NOW, deck, TIMINGS));
     }
 
-    /** Sends a player action with no amount. */
-    static Room act(Room room, String player, PlayerAction action) {
+    private static Room act(Room room, String player, PlayerAction action) {
         return handle(room, new RoomCommand.PlayerActed(player, action, 0));
     }
 
-    /** Fires the timer the room currently wants for {@code type}. */
-    static Room fire(Room room, ScheduledEventType type) {
+    private static Room fire(Room room, ScheduledEventType type) {
         ScheduledEvent event = room.scheduledEvents().get(ScheduledEventKey.of(type));
         return handle(room, new RoomCommand.TimerFired(type, Optional.empty(), event.timerVersion()));
     }
 
-    /** Returns the game, failing if there is none. */
-    static Game requireGame(Room room) {
+    private static Game requireGame(Room room) {
         return room.game().orElseThrow();
     }
 
-    /** A deck that deals the cards written as rank then suit (like {@code "AS 10D"}) first, then the rest in order. */
-    static Deck buildDeck(String firstCards) {
+    private static Deck buildDeck(String firstCards) {
         List<Card> stacked = new ArrayList<>();
         for (String token : firstCards.trim().split("\\s+")) {
             if (!token.isEmpty()) {
-                stacked.add(buildCard(token));
+                Card card = buildCard(token);
+                if (stacked.contains(card)) {
+                    throw new IllegalArgumentException("Card listed twice: " + token);
+                }
+                stacked.add(card);
             }
         }
         for (Card card : Deck.listAllCards()) {
@@ -210,7 +235,8 @@ final class PersistenceTestData {
             case 'S' -> Suit.SPADES;
             case 'H' -> Suit.HEARTS;
             case 'D' -> Suit.DIAMONDS;
-            default -> Suit.CLUBS;
+            case 'C' -> Suit.CLUBS;
+            default -> throw new IllegalArgumentException("Unknown suit in " + token);
         };
         return new Card(rank, suit);
     }
@@ -239,7 +265,10 @@ final class PersistenceTestData {
         private final SecretKeySpec key;
 
         /** One frame of a WAL, decrypted. */
-        record Record(long sequence, UUID transactionId, byte type, byte[] payload) {
+        record Record(long sequence, UUID transactionId, byte type, String roomId, String keyId, byte[] payload) {
+            Record(long sequence, UUID transactionId, byte type, byte[] payload) {
+                this(sequence, transactionId, type, "", "", payload);
+            }
         }
 
         WalFile(String keyId, byte[] key) {
@@ -252,7 +281,10 @@ final class PersistenceTestData {
             ByteBuffer file = ByteBuffer.wrap(Files.readAllBytes(wal));
             List<Record> records = new ArrayList<>();
             while (file.hasRemaining()) {
-                file.getInt();
+                int magic = file.getInt();
+                if (magic != MAGIC) {
+                    throw new IllegalStateException("Unexpected WAL magic: " + Integer.toHexString(magic));
+                }
                 ByteBuffer frame = file.slice(file.position() + Integer.BYTES, file.getInt(file.position()));
                 file.position(file.position() + Integer.BYTES + frame.capacity());
                 records.add(decrypt(frame));
@@ -285,7 +317,10 @@ final class PersistenceTestData {
             ByteBuffer buffer = ByteBuffer.wrap(wal);
             while (buffer.hasRemaining()) {
                 starts.add(buffer.position());
-                buffer.getInt();
+                int magic = buffer.getInt();
+                if (magic != MAGIC) {
+                    throw new IllegalStateException("Unexpected WAL magic: " + Integer.toHexString(magic));
+                }
                 int bodyLength = buffer.getInt();
                 buffer.position(buffer.position() + bodyLength);
             }
@@ -341,8 +376,8 @@ final class PersistenceTestData {
             long sequence = frame.getLong();
             UUID transactionId = new UUID(frame.getLong(), frame.getLong());
             byte type = frame.get();
-            frame.position(frame.position() + Short.BYTES + Short.toUnsignedInt(frame.getShort(frame.position())));
-            frame.position(frame.position() + Short.BYTES + Short.toUnsignedInt(frame.getShort(frame.position())));
+            String roomId = readLengthPrefixedUtf8(frame);
+            String frameKeyId = readLengthPrefixedUtf8(frame);
             int aadLength = frame.position();
             byte[] nonce = new byte[NONCE_BYTES];
             frame.get(nonce);
@@ -351,7 +386,14 @@ final class PersistenceTestData {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, nonce));
             cipher.updateAAD(frame.slice(0, aadLength));
-            return new Record(sequence, transactionId, type, cipher.doFinal(ciphertext));
+            return new Record(sequence, transactionId, type, roomId, frameKeyId, cipher.doFinal(ciphertext));
+        }
+
+        private static String readLengthPrefixedUtf8(ByteBuffer frame) {
+            int length = Short.toUnsignedInt(frame.getShort());
+            byte[] bytes = new byte[length];
+            frame.get(bytes);
+            return new String(bytes, StandardCharsets.UTF_8);
         }
     }
 }

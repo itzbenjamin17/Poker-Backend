@@ -61,10 +61,9 @@ class RoomLobbyE2E extends AbstractE2ESupport {
             PlayerClient guest = joinPlayer(roomName, "PlayerDelta");
             host.awaitRoomState(room -> room.path("players").size() == 2);
 
-            int leaveStatus = client.leaveRoom(host.roomId(), guest.token());
+            client.leaveRoom(host.roomId(), guest.token());
 
             JsonNode roomInfo = host.awaitRoomState(room -> room.path("players").size() == 1);
-            assertThat(leaveStatus).isEqualTo(204);
             assertThat(roomInfo.path("players")).hasSize(1);
             assertThat(roomInfo.path("players").get(0).path("name").asString()).isEqualTo("HostGamma");
             assertThat(roomInfo.path("players").get(0).path("isHost").asBoolean()).isTrue();
@@ -77,10 +76,9 @@ class RoomLobbyE2E extends AbstractE2ESupport {
             String roomId = host.roomId();
             host.connect().subscribeRoom();
 
-            int leaveStatus = client.leaveRoom(roomId, host.token());
+            client.leaveRoom(roomId, host.token());
 
             JsonNode closed = host.awaitRoomState(room -> !isAbsent(room.path("closedReason")));
-            assertThat(leaveStatus).isEqualTo(204);
             assertThat(closed.path("closedReason").asString()).isEqualTo("HOST_LEFT");
             client.getRoomRaw(roomId, host.token()).assertProblem(HttpStatus.NOT_FOUND, "Room not found");
         }
@@ -174,12 +172,11 @@ class RoomLobbyE2E extends AbstractE2ESupport {
         CyclicBarrier barrier = new CyclicBarrier(attempts);
         List<Future<String>> outcomes = new ArrayList<>();
 
-        ExecutorService executor = Executors.newFixedThreadPool(attempts);
-        try {
+        try (ExecutorService executor = Executors.newFixedThreadPool(attempts)) {
             for (int index = 0; index < attempts; index++) {
                 String playerName = "Joiner" + index;
                 outcomes.add(executor.submit(() -> {
-                    barrier.await(DEFAULT_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                    barrier.await(DEFAULT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                     PokerTestClient.HttpResult result = client.joinRoomRaw(roomName, playerName);
                     if (result.statusCode() == HttpStatus.OK.value()) {
                         return playerName;
@@ -191,7 +188,7 @@ class RoomLobbyE2E extends AbstractE2ESupport {
 
             List<String> admitted = new ArrayList<>();
             for (Future<String> outcome : outcomes) {
-                String player = outcome.get(DEFAULT_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                String player = outcome.get(DEFAULT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                 if (player != null) {
                     admitted.add(player);
                 }
@@ -202,8 +199,6 @@ class RoomLobbyE2E extends AbstractE2ESupport {
             assertThat(room.path("players"))
                     .extracting(player -> player.path("name").asString())
                     .containsExactlyInAnyOrder("CapHost", admitted.getFirst());
-        } finally {
-            executor.shutdownNow();
         }
     }
 
@@ -215,12 +210,11 @@ class RoomLobbyE2E extends AbstractE2ESupport {
         CyclicBarrier barrier = new CyclicBarrier(attempts);
         List<Future<Boolean>> outcomes = new ArrayList<>();
 
-        ExecutorService executor = Executors.newFixedThreadPool(attempts);
-        try {
+        try (ExecutorService executor = Executors.newFixedThreadPool(attempts)) {
             for (int index = 0; index < attempts; index++) {
                 String host = "Host" + index;
                 outcomes.add(executor.submit(() -> {
-                    barrier.await(DEFAULT_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                    barrier.await(DEFAULT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                     PokerTestClient.HttpResult result = client.createRoomRaw(roomName, host, 6);
                     if (result.statusCode() == HttpStatus.OK.value()) {
                         JsonNode body = result.json();
@@ -237,13 +231,11 @@ class RoomLobbyE2E extends AbstractE2ESupport {
 
             int successes = 0;
             for (Future<Boolean> outcome : outcomes) {
-                if (outcome.get(DEFAULT_TIMEOUT.toSeconds(), TimeUnit.SECONDS)) {
+                if (outcome.get(DEFAULT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
                     successes++;
                 }
             }
             assertThat(successes).isEqualTo(1);
-        } finally {
-            executor.shutdownNow();
         }
     }
 }

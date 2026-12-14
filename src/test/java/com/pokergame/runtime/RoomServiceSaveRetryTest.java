@@ -68,11 +68,30 @@ class RoomServiceSaveRetryTest {
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
         runtime.faults().failWrites();
         runtime.join(alice.roomId(), "bob");
+        int writes = runtime.faults().getWriteCount();
 
         service.retryUnsavedRooms();
 
+        assertThat(runtime.faults().getWriteCount()).isEqualTo(writes + 1);
         assertThat(runtime.faults().unsavedRoomIds()).containsExactly(alice.roomId());
         assertThat(findSavedNames(alice.roomId())).containsExactly("alice");
+    }
+
+    @Test
+    void givenUnsavedLiveRoomAndUnsavedClosedRoom_whenTheRetryRunsAfterTheStoreHeals_thenOneIsSavedAndOneIsDeleted() {
+        service.start();
+        Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
+        Caller.Player carol = runtime.createRoom("carol", buildSettings("Saturday Night"));
+        runtime.faults().failWrites();
+        runtime.join(alice.roomId(), "bob");
+        requireOk(service.submit(carol.roomId(), carol, new RoomCommand.LeaveRoom("carol")));
+        runtime.faults().healWrites();
+
+        service.retryUnsavedRooms();
+
+        assertThat(findSavedNames(alice.roomId())).containsExactly("alice", "bob");
+        assertThat(runtime.disk().wasDeleted(carol.roomId())).isTrue();
+        assertThat(runtime.faults().unsavedRoomIds()).isEmpty();
     }
 
     @Test

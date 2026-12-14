@@ -25,4 +25,13 @@ class RoomConfigTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Room name is required");
     }
+
+    @Test
+    void givenLargeSmallBlindNearIntegerMax_whenCheckingBigBlind_thenOverflowDoesNotAcceptSmallBigBlind() {
+        RoomSettings overflow = new RoomSettings("Name", 6, Integer.MAX_VALUE / 2 + 10, 100, 1000, Optional.empty());
+
+        assertThatThrownBy(() -> new RoomConfig(overflow, RoomTestData.NOW))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("twice the small blind");
+    }
 }

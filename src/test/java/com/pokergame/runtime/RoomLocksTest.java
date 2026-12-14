@@ -189,20 +189,16 @@ class RoomLocksTest {
             throws Exception {
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try (RoomLease leaseA = roomLocks.acquire(ROOM_A)) {
-            String refusal = pool.submit(() -> {
+            pool.submit(() -> {
                 try (RoomLease _ = roomLocks.acquire(ROOM_B)) {
                     closeExpectingRefusal(leaseA);
                     assertThat(roomLocks.countReservations(ROOM_B)).isEqualTo(1);
-                    try {
-                        roomLocks.acquire("room-C");
-                        return "no refusal";
-                    } catch (IllegalStateException e) {
-                        return e.getMessage();
-                    }
+                    assertThatThrownBy(() -> roomLocks.acquire("room-C"))
+                            .isInstanceOf(IllegalStateException.class)
+                            .hasMessageContaining(ROOM_B);
                 }
             }).get(2, TimeUnit.SECONDS);
 
-            assertThat(refusal).contains(ROOM_B);
             assertThat(roomLocks.countReservations(ROOM_B)).isZero();
         } finally {
             shutDown(pool);
@@ -227,7 +223,7 @@ class RoomLocksTest {
                 waiter = pool.submit(() -> {
                     try (RoomLease _ = roomLocks.acquire(ROOM_A)) {
                         waiterAcquired.countDown();
-                        releaseWaiter.await(5, TimeUnit.SECONDS);
+                        assertThat(releaseWaiter.await(5, TimeUnit.SECONDS)).isTrue();
                     }
                     return null;
                 });
@@ -325,7 +321,7 @@ class RoomLocksTest {
             Future<Void> taskA = executor.submit(() -> {
                 try (RoomLease _ = roomLocks.acquire(ROOM_A)) {
                     roomAEntered.countDown();
-                    releaseRoomA.await(5, TimeUnit.SECONDS);
+                    assertThat(releaseRoomA.await(5, TimeUnit.SECONDS)).isTrue();
                 }
                 roomAFinished.set(true);
                 return null;
@@ -368,6 +364,6 @@ class RoomLocksTest {
 
     private static void shutDown(ExecutorService pool) throws InterruptedException {
         pool.shutdownNow();
-        pool.awaitTermination(2, TimeUnit.SECONDS);
+        assertThat(pool.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
     }
 }

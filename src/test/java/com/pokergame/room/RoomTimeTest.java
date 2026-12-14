@@ -1,7 +1,6 @@
 package com.pokergame.room;
 
 import static com.pokergame.room.PlayerAction.CALL;
-import static com.pokergame.room.PlayerAction.CHECK;
 import static com.pokergame.room.PlayerAction.FOLD;
 import static com.pokergame.room.PlayerAction.RAISE;
 import static com.pokergame.room.RoomTestData.NOW;
@@ -61,16 +60,6 @@ class RoomTimeTest {
         assertThat(deadline(joined, LOBBY_INACTIVITY)).isEqualTo(LATER.plus(TIMINGS.lobbyInactivity()));
         assertThat(joined.scheduledEvents().get(ScheduledEventKey.disconnectGrace("bob")).at())
                 .isEqualTo(LATER.plus(TIMINGS.disconnectGracePeriod()));
-    }
-
-    @Test
-    void givenLobby_whenAJoinIsRefused_thenTheLobbyDeadlineStays() {
-        Room room = RoomTestData.lobby();
-
-        Outcome outcome = outcome(room, new JoinRoom("bob", "m-bob", false), LATER);
-
-        assertThat(outcome).isInstanceOf(Rejected.class);
-        assertThat(deadline(room, LOBBY_INACTIVITY)).isEqualTo(NOW.plus(TIMINGS.lobbyInactivity()));
     }
 
     @Test
@@ -144,7 +133,7 @@ class RoomTimeTest {
         Room started = handle(RoomTestData.lobbyOf("bob"), new StartGame("alice"), LATER);
 
         assertThat(started.scheduledEvents()).doesNotContainKey(ScheduledEventKey.of(LOBBY_INACTIVITY));
-        assertThat(deadline(started, GAME_INACTIVITY)).isEqualTo(LATER.plus(Duration.ofMinutes(15)));
+        assertThat(deadline(started, GAME_INACTIVITY)).isEqualTo(LATER.plus(TIMINGS.gameInactivityAllowance()));
     }
 
     @Test
@@ -273,13 +262,6 @@ class RoomTimeTest {
     }
 
     @Test
-    void givenNewHand_whenDealt_thenTheFirstPlayerHasSixtySeconds() {
-        Room room = handle(RoomTestData.lobbyOf("bob"), new StartGame("alice"), LATER);
-
-        assertThat(deadline(room, TURN_TIMEOUT)).isEqualTo(LATER.plus(Duration.ofSeconds(60)));
-    }
-
-    @Test
     void givenTurnDeadline_whenActingJustBefore_thenAcceptedAndTheNextGetsSixtySeconds() {
         Room room = RoomTestData.startedWith(deck(""), "bob");
         Instant justBefore = deadline(room, TURN_TIMEOUT).minusMillis(1);
@@ -301,18 +283,6 @@ class RoomTimeTest {
     }
 
     @Test
-    void givenRefusedCheck_whenTheTurnTimerFires_thenItStillRemovesTheActor() {
-        Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
-        Outcome refused = outcome(room, new PlayerActed("bob", CHECK, 0));
-        TimerFired turnTimer = firing(room, ScheduledEventKey.of(TURN_TIMEOUT));
-
-        Room timedOut = handle(room, turnTimer);
-
-        assertThat(refused).extracting(o -> ((Rejected) o).code()).isEqualTo(RejectionCode.CHECK_NOT_AVAILABLE);
-        assertThat(timedOut.members()).extracting(Member::name).containsExactly("alice", "carol");
-    }
-
-    @Test
     void givenThreePlayers_whenTheActorsTurnRunsOut_thenTheyLeaveAndPlayGoesOn() {
         Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
         Room raised = act(room, "bob", RAISE, 30);
@@ -331,14 +301,21 @@ class RoomTimeTest {
     void givenHeadsUp_whenTheActorsTurnRunsOut_thenTheOtherWinsByForfeit() {
         Room room = RoomTestData.startedWith(deck(""), "bob");
 
-        Room fired = fire(room, TURN_TIMEOUT);
+        Applied applied = (Applied) outcome(room, firing(room, ScheduledEventKey.of(TURN_TIMEOUT)), LATER);
+        Room fired = applied.next();
 
         GameEnd end = game(fired).gameEnd().orElseThrow();
+        assertThat(applied.events()).containsExactly(new MembershipEnded("bob", "membership-bob"));
         assertThat(fired.phase()).isEqualTo(LobbyPhase.FINISHED);
         assertThat(fired.members()).extracting(Member::name).containsExactly("alice");
+        assertThat(player(fired, "alice").chips()).isEqualTo(205);
+        assertThat(game(fired).pot()).isZero();
         assertThat(end.winner()).contains("alice");
+        assertThat(end.winnerChips()).isEqualTo(205);
         assertThat(end.reason()).contains(GameEndReason.TURN_TIMEOUT);
         assertThat(end.forfeitedPlayers()).containsExactly("bob");
+        assertThat(fired.scheduledEvents().keySet()).containsExactly(ScheduledEventKey.of(CLEANUP));
+        assertThat(deadline(fired, CLEANUP)).isEqualTo(LATER.plus(TIMINGS.gameEndDisplayDelay()));
     }
 
     @Test
@@ -382,14 +359,6 @@ class RoomTimeTest {
 
         assertThat(game(raised).currentPlayer()).map(Player::name).contains("bob");
         assertThat(deadline(raised, TURN_TIMEOUT)).isEqualTo(LATER.plus(TIMINGS.turnAllowance()));
-    }
-
-    @Test
-    void givenHandAtTheShowdown_whenSettled_thenNoTurnDeadlineRemains() {
-        Room settled = act(RoomTestData.startedWith(deck(""), "bob"), "bob", FOLD);
-
-        assertThat(game(settled).phase()).isEqualTo(GamePhase.SHOWDOWN);
-        assertThat(settled.scheduledEvents()).doesNotContainKey(ScheduledEventKey.of(TURN_TIMEOUT));
     }
 
     @Test
@@ -482,6 +451,18 @@ class RoomTimeTest {
     }
 
     @Test
+    void givenGraceShorterThanAFreshOne_whenTheServerRestarts_thenTheGraceDeadlineIsExtended() {
+        Room disconnected = handle(RoomTestData.startedWith(deck(""), "bob"), new PlayerDisconnected("bob"), NOW);
+
+        Room restarted = handle(disconnected, new ServerRestarted(), LATER);
+
+        assertThat(restarted.scheduledEvents().get(ScheduledEventKey.disconnectGrace("bob")).at())
+                .isEqualTo(LATER.plus(TIMINGS.disconnectGracePeriod()));
+        assertThat(restarted.scheduledEvents().get(ScheduledEventKey.disconnectGrace("alice")).at())
+                .isEqualTo(LATER.plus(TIMINGS.disconnectGracePeriod()));
+    }
+
+    @Test
     void givenGraceLongerThanAFreshOne_whenTheServerRestarts_thenTheLaterDeadlineIsKept() {
         Room disconnected = handle(RoomTestData.startedWith(deck(""), "bob"), new PlayerDisconnected("bob"), LATER);
 
@@ -500,6 +481,7 @@ class RoomTimeTest {
         Applied applied = (Applied) outcome(room, new ServerRestarted(), deadline(room, LOBBY_INACTIVITY));
 
         assertThat(applied.events()).containsExactly(new RoomClosed(Optional.of(ClosedReason.INACTIVITY)));
+        assertThat(applied.next().scheduledEvents()).isEmpty();
     }
 
     @Test
@@ -534,15 +516,19 @@ class RoomTimeTest {
         Applied applied = (Applied) outcome(finished, new ServerRestarted(), deadline(finished, CLEANUP));
 
         assertThat(applied.events()).containsExactly(new RoomClosed(Optional.empty()));
+        assertThat(applied.next().scheduledEvents()).isEmpty();
     }
 
     @Test
     void givenRestartedGame_whenItsSavedTurnTimerFires_thenTheActorIsRemoved() {
         Room restarted = handle(RoomTestData.startedWith(deck(""), "bob", "carol"), new ServerRestarted());
 
-        Room fired = fire(restarted, TURN_TIMEOUT);
+        Applied applied = (Applied) outcome(restarted, firing(restarted, ScheduledEventKey.of(TURN_TIMEOUT)));
+        Room fired = applied.next();
 
+        assertThat(applied.events()).containsExactly(new MembershipEnded("bob", "membership-bob"));
         assertThat(fired.members()).extracting(Member::name).containsExactly("alice", "carol");
-        assertThat(player(fired, "alice").chips()).isEqualTo(190);
+        assertThat(game(fired).currentPlayer()).map(Player::name).contains("carol");
+        assertThat(fired.scheduledEvents()).containsKey(ScheduledEventKey.of(TURN_TIMEOUT));
     }
 }

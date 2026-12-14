@@ -8,12 +8,11 @@ import static com.pokergame.room.PlayerAction.FOLD;
 import static com.pokergame.room.PlayerAction.RAISE;
 import static com.pokergame.room.RoomTestData.act;
 import static com.pokergame.room.RoomTestData.deck;
-import static com.pokergame.room.RoomTestData.fire;
 import static com.pokergame.room.RoomTestData.game;
 import static com.pokergame.room.RoomTestData.player;
+import static com.pokergame.room.RoomTestData.runOut;
 import static com.pokergame.room.RoomTestData.stack;
 import static com.pokergame.room.RoomTestData.withStacks;
-import static com.pokergame.room.RoomTestData.runOut;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.pokergame.room.RoomCommand.LeaveRoom;
@@ -83,26 +82,6 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenTiedHandsAndAnOddPot_whenSplitting_thenTheOddChipGoesLeftOfTheButton() {
-        // Bob has the button; carol posts the small blind and folds, so the pot of 25 splits between alice and bob.
-        Room room = RoomTestData.startedWith(deck("2C 3D 2D 3C 4H 5H AS KS QS JS 10S"), "bob", "carol");
-        room = act(room, "bob", CALL);
-        room = act(room, "carol", FOLD);
-        room = act(room, "alice", CHECK);
-        for (int street = 0; street < 3; street++) {
-            room = act(act(room, "alice", CHECK), "bob", CHECK);
-        }
-
-        HandPayout payout = game(room).lastHandPayout().orElseThrow();
-        assertThat(payout.potWinnings()).isEqualTo(Map.of("alice", 13, "bob", 12));
-        assertThat(payout.remainder()).isZero();
-        assertThat(player(room, "alice").chips()).isEqualTo(203);
-        assertThat(player(room, "bob").chips()).isEqualTo(202);
-        assertThat(player(room, "carol").chips()).isEqualTo(195);
-        assertThat(game(room).pot()).isZero();
-    }
-
-    @Test
     void givenTiedOddPotsInTwoHands_whenTheButtonMoves_thenTheOddChipMovesWithIt() {
         String tieOnARoyalBoard = "2C 3D 2D 3C 4H 5H AS KS QS JS 10S";
         Room first = RoomTestData.startedWith(deck(tieOnARoyalBoard), "bob", "carol");
@@ -110,7 +89,12 @@ class RoomShowdownTest {
         for (int street = 0; street < 3; street++) {
             first = act(act(first, "alice", CHECK), "bob", CHECK);
         }
-        assertThat(game(first).lastHandPayout().orElseThrow().potWinnings()).isEqualTo(Map.of("alice", 13, "bob", 12));
+        HandPayout firstPayout = game(first).lastHandPayout().orElseThrow();
+        assertThat(firstPayout.potWinnings()).isEqualTo(Map.of("alice", 13, "bob", 12));
+        assertThat(firstPayout.remainder()).isZero();
+        assertThat(player(first, "alice").chips()).isEqualTo(203);
+        assertThat(player(first, "bob").chips()).isEqualTo(202);
+        assertThat(player(first, "carol").chips()).isEqualTo(195);
 
         // Second hand: carol has the button, alice posts the small blind and folds, bob and carol tie.
         Room second = RoomTestData.handle(RoomTestData.handle(first, new PlayerReady("alice")), new PlayerReady("bob"));
@@ -233,18 +217,6 @@ class RoomShowdownTest {
     }
 
     @Test
-    void givenOnePlayerWinsEveryChip_whenTheShowdownSettles_thenNoReadyGateOpens() {
-        Room room = RoomTestData.startedWith(deck("AS AH KS KH 2C 7D 9C 3D 8S"), "bob");
-        room = act(act(room, "bob", ALL_IN), "alice", CALL);
-
-        Room settled = runOut(room);
-
-        assertThat(player(settled, "alice").chips()).isEqualTo(400);
-        assertThat(game(settled).readyGate()).isEqualTo(ReadyGateState.CLOSED);
-        assertThat(settled.scheduledEvents()).doesNotContainKey(ScheduledEventKey.of(ScheduledEventType.READY_TIMEOUT));
-    }
-
-    @Test
     void givenFoldedChipsAtThreeLevels_whenSplitting_thenItIsOnePotWithNoOddChip() {
         // Six-handed: erin raises to 25, frank calls and folds on the flop, the blinds fold pre-flop, and alice
         // calls everything. Left unmerged, the 25 and 45 chip layers would each give out an odd chip.
@@ -317,6 +289,7 @@ class RoomShowdownTest {
                 }
                 assertChipsAddUp(room, total - departedChips);
             }
+            assertThat(game(room).handSettled()).isTrue();
             if (!RoomTestData.decided(room)) {
                 room = RoomTestData.readyAll(room, RoomTestData.shuffled(random));
             }
@@ -333,7 +306,6 @@ class RoomShowdownTest {
         }
     }
 
-
     private static Room checkedToTheRiver(Deck deck) {
         Room room = act(RoomTestData.startedWith(deck, "bob"), "bob", CALL);
         room = act(room, "alice", CHECK);
@@ -347,5 +319,4 @@ class RoomShowdownTest {
     private static Room checkedDownHeadsUp(Deck deck) {
         return act(act(checkedToTheRiver(deck), "alice", CHECK), "bob", CHECK);
     }
-
 }

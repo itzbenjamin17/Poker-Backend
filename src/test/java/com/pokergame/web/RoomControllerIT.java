@@ -7,7 +7,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.pokergame.runtime.RoomService;
 import java.time.Duration;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
@@ -17,10 +16,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
@@ -31,9 +28,6 @@ class RoomControllerIT extends AbstractControllerSliceIT {
     private static final long PAST_LOBBY_INACTIVITY_MS = Duration.ofMinutes(31).toMillis();
     /** 25 CJK characters are 75 UTF-8 bytes: within the 50-character limit but over BCrypt's 72-byte limit. */
     private static final String OVERSIZED_UNICODE_PASSWORD = "漢".repeat(25);
-
-    @Autowired
-    private RoomService roomService;
 
     /** The secured room routes, which bind the token to the room and check the membership. */
     private enum SecuredRoomEndpoint {
@@ -72,7 +66,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/create - Issues a token for the trimmed name and the host's membership")
-    void createRoom_ValidRequest_ReturnsTokenForCanonicalNameAndMembership() throws Exception {
+    void givenValidCreateRequest_whenCreatingRoom_thenReturnsTokenForCanonicalNameAndMembership() throws Exception {
         String roomName = uniqueName("Create");
 
         TokenResponse created = createRoom("  " + roomName + " ", "  " + HOST + " ");
@@ -91,7 +85,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/join - Issues a token for the trimmed name and a new membership")
-    void joinRoom_ValidRequest_ReturnsTokenForCanonicalNameAndMembership() throws Exception {
+    void givenValidJoinRequest_whenJoiningRoom_thenReturnsTokenForCanonicalNameAndMembership() throws Exception {
         String roomName = uniqueName("Join");
         TokenResponse host = createRoom(roomName, HOST);
 
@@ -110,13 +104,13 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/join - Unknown room name returns 404")
-    void joinRoom_UnknownRoomName_ReturnsNotFound() throws Exception {
+    void givenUnknownRoomName_whenJoiningRoom_thenReturnsNotFound() throws Exception {
         expectProblem(sendJoin(uniqueName("Missing"), PLAYER, null), HttpStatus.NOT_FOUND, "Room not found");
     }
 
     @Test
     @DisplayName("POST /api/room/join - An expired lobby closes and the join gets 400")
-    void joinRoom_ExpiredLobby_ClosesBeforeJoinAndReturnsBadRequest() throws Exception {
+    void givenExpiredLobby_whenJoiningRoom_thenClosesRoomAndReturnsBadRequest() throws Exception {
         String roomName = uniqueName("Expired");
         createRoom(roomName, HOST);
         clock.advanceByMillis(PAST_LOBBY_INACTIVITY_MS);
@@ -177,7 +171,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/join - Repeated wrong passwords lock the room for that IP until the budget refills")
-    void joinRoom_RepeatedWrongPasswords_LockRoomForThatIp() throws Exception {
+    void givenRepeatedWrongPasswords_whenJoiningRoom_thenLocksRoomForThatIp() throws Exception {
         String roomName = uniqueName("Guarded");
         String otherRoom = uniqueName("Other");
         createRoom(roomName, HOST, "secret");
@@ -229,7 +223,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
     @ParameterizedTest
     @MethodSource("invalidCreateRequests")
     @DisplayName("POST /api/room/create - Invalid request returns 400 and creates nothing")
-    void createRoom_InvalidRequest_ReturnsBadRequestBeforeServiceInvocation(CreateRoomRequest request,
+    void givenInvalidCreateRequest_whenCreatingRoom_thenReturnsBadRequest(CreateRoomRequest request,
             String detail) throws Exception {
         expectProblem(sendCreate(request), HttpStatus.BAD_REQUEST, detail);
     }
@@ -237,7 +231,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
     @ParameterizedTest
     @EnumSource(InvalidJoin.class)
     @DisplayName("POST /api/room/join - Invalid request returns 400 before the room is looked up")
-    void joinRoom_InvalidRequest_ReturnsBadRequestBeforeServiceInvocation(InvalidJoin invalid) throws Exception {
+    void givenInvalidJoinRequest_whenJoiningRoom_thenReturnsBadRequest(InvalidJoin invalid) throws Exception {
         String roomName = uniqueName("Valid");
         TokenResponse host = createRoom(roomName, HOST);
 
@@ -249,7 +243,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/create - Malformed JSON returns 400")
-    void createRoom_MalformedJson_ReturnsBadRequest() throws Exception {
+    void givenMalformedJson_whenCreatingRoom_thenReturnsBadRequest() throws Exception {
         expectProblem(mockMvc.perform(post("/api/room/create")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{bad")), HttpStatus.BAD_REQUEST, "Malformed JSON request payload");
@@ -267,7 +261,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/{roomId}/leave - A member leaves and gets 204")
-    void leaveRoom_ValidMember_RemovesPlayerAndReturnsNoContent() throws Exception {
+    void givenValidMember_whenLeavingRoom_thenRemovesPlayerAndReturnsNoContent() throws Exception {
         String roomName = uniqueName("Leave");
         TokenResponse host = createRoom(roomName, HOST);
         TokenResponse player = joinRoom(roomName, PLAYER);
@@ -280,7 +274,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/{roomId}/leave - An expired lobby closes and the leave gets 404")
-    void leaveRoom_ExpiredLobby_ClosesAndReturnsNotFound() throws Exception {
+    void givenExpiredLobby_whenLeavingRoom_thenClosesAndReturnsNotFound() throws Exception {
         String roomName = uniqueName("LeaveExpired");
         TokenResponse host = createRoom(roomName, HOST);
         clock.advanceByMillis(PAST_LOBBY_INACTIVITY_MS);
@@ -292,7 +286,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("GET /api/room/{roomId} - A member reads the lobby")
-    void getRoomInfo_Member_ReturnsRoomData() throws Exception {
+    void givenMember_whenReadingRoomInfo_thenReturnsRoomData() throws Exception {
         String roomName = uniqueName("Info");
         TokenResponse host = createRoom(roomName, HOST);
         joinRoom(roomName, PLAYER);
@@ -307,7 +301,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("GET /api/room/{roomId} - A token for a room that does not exist gets 404")
-    void getRoomInfo_UnknownRoom_ReturnsNotFound() throws Exception {
+    void givenUnknownRoom_whenReadingRoomInfo_thenReturnsNotFound() throws Exception {
         String token = jwtService.generateToken(HOST, "no-such-room", "mem-1");
 
         expectProblem(mockMvc.perform(get("/api/room/{roomId}", "no-such-room")
@@ -316,7 +310,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("GET /api/room/{roomId} - An expired lobby closes and the read gets 404")
-    void getRoomInfo_ExpiredLobby_ClosesAndReturnsNotFound() throws Exception {
+    void givenExpiredLobby_whenReadingRoomInfo_thenClosesAndReturnsNotFound() throws Exception {
         TokenResponse host = createRoom(uniqueName("InfoExpired"), HOST);
         clock.advanceByMillis(PAST_LOBBY_INACTIVITY_MS);
 
@@ -326,7 +320,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/{roomId}/start-game - The host starts the game and gets 204")
-    void startGame_Host_ReturnsNoContent() throws Exception {
+    void givenHost_whenStartingGame_thenReturnsNoContentAndRejectsLateJoinOrSecondStart() throws Exception {
         String roomName = uniqueName("Start");
         TokenResponse host = createRoom(roomName, HOST);
         joinRoom(roomName, PLAYER);
@@ -343,7 +337,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/{roomId}/start-game - An expired lobby closes and the start gets 404")
-    void startGame_ExpiredLobby_ClosesAndReturnsNotFound() throws Exception {
+    void givenExpiredLobby_whenStartingGame_thenClosesAndReturnsNotFound() throws Exception {
         String roomName = uniqueName("StartExpired");
         TokenResponse host = createRoom(roomName, HOST);
         joinRoom(roomName, PLAYER);
@@ -354,7 +348,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
 
     @Test
     @DisplayName("POST /api/room/{roomId}/start-game - A player who is not the host gets 403")
-    void startGame_NonHost_ReturnsForbidden() throws Exception {
+    void givenNonHost_whenStartingGame_thenReturnsForbidden() throws Exception {
         String roomName = uniqueName("NonHost");
         TokenResponse host = createRoom(roomName, HOST);
         TokenResponse player = joinRoom(roomName, PLAYER);
@@ -374,7 +368,7 @@ class RoomControllerIT extends AbstractControllerSliceIT {
     @ParameterizedTest
     @EnumSource(SecuredRoomEndpoint.class)
     @DisplayName("Secured room route - A token for another room gets 403 and changes nothing")
-    void securedEndpoint_TokenForAnotherRoom_ReturnsForbiddenBeforeAnyServiceCall(SecuredRoomEndpoint endpoint)
+    void givenTokenForAnotherRoom_whenCallingSecuredRoomEndpoint_thenReturnsForbidden(SecuredRoomEndpoint endpoint)
             throws Exception {
         String roomName = uniqueName("Target");
         TokenResponse host = createRoom(roomName, HOST);
@@ -392,8 +386,8 @@ class RoomControllerIT extends AbstractControllerSliceIT {
     @ParameterizedTest
     @EnumSource(SecuredRoomEndpoint.class)
     @DisplayName("Secured room route - A token from a membership that ended gets 401 and changes nothing")
-    void securedEndpoint_StaleMembershipToken_ReturnsUnauthorizedAndStopsBeforeWork(SecuredRoomEndpoint endpoint)
-            throws Exception {
+    void givenStaleMembershipToken_whenCallingSecuredRoomEndpoint_thenReturnsUnauthorized(
+            SecuredRoomEndpoint endpoint) throws Exception {
         String roomName = uniqueName("Stale");
         TokenResponse host = createRoom(roomName, HOST);
         TokenResponse stale = joinRoom(roomName, PLAYER);
@@ -406,21 +400,6 @@ class RoomControllerIT extends AbstractControllerSliceIT {
         mockMvc.perform(get("/api/room/{roomId}", host.roomId()).header("Authorization", bearer(host)))
                 .andExpect(jsonPath("$.players.length()").value(2))
                 .andExpect(jsonPath("$.gameStarted").value(false));
-    }
-
-    @Test
-    @DirtiesContext(methodMode = DirtiesContext.MethodMode.AFTER_METHOD)
-    void givenShutdownBegun_whenCreatingJoiningOrLeaving_thenServiceUnavailable() throws Exception {
-        String roomName = uniqueName("Closing");
-        TokenResponse host = createRoom(roomName, HOST);
-
-        roomService.stop();
-
-        String shuttingDown = "The server is shutting down.";
-        expectProblem(sendCreate(new CreateRoomRequest(uniqueName("Late"), HOST, 6, 10, 20, 1000, null)),
-                HttpStatus.SERVICE_UNAVAILABLE, shuttingDown);
-        expectProblem(sendJoin(roomName, PLAYER, null), HttpStatus.SERVICE_UNAVAILABLE, shuttingDown);
-        expectProblem(sendLeave(host.roomId(), host), HttpStatus.SERVICE_UNAVAILABLE, shuttingDown);
     }
 
     /** A join request that fails Bean Validation, and the message it gets. */

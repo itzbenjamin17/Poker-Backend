@@ -45,7 +45,7 @@ final class ViewsTestData {
      * Alice, bob and carol after a first hand that bob and carol folded: alice has 205 chips, bob 200 and carol
      * 195. The second hand is dealt from {@code handTwoDeck}, hole cards in the order alice, bob, carol.
      */
-    static Room buildThreeHandedSecondHand(Deck handTwoDeck) {
+    private static Room buildThreeHandedSecondHand(Deck handTwoDeck) {
         Room room = buildStartedGame(deck(""), "bob", "carol");
         room = act(room, game(room).currentPlayer().orElseThrow().name(), PlayerAction.FOLD);
         room = act(room, game(room).currentPlayer().orElseThrow().name(), PlayerAction.FOLD);
@@ -153,7 +153,7 @@ final class ViewsTestData {
     }
 
     /** Fires the timer the room currently wants for {@code type}. */
-    static Room fire(Room room, ScheduledEventType type) {
+    private static Room fire(Room room, ScheduledEventType type) {
         ScheduledEvent event = room.scheduledEvents().get(ScheduledEventKey.of(type));
         if (event == null) {
             throw new AssertionError("No " + type + " event is scheduled.");
@@ -201,7 +201,7 @@ final class ViewsTestData {
     }
 
     /** Marks every player with chips ready; the last mark starts the next hand from {@code deck}. */
-    static Room readyAll(Room room, Deck deck) {
+    private static Room readyAll(Room room, Deck deck) {
         List<String> eligible = game(room).players().stream()
                 .filter(player -> !player.out() && player.chips() > 0)
                 .map(Player::name)
@@ -228,7 +228,7 @@ final class ViewsTestData {
     }
 
     /** Parses cards written as rank then suit, for example {@code "AS KD 10H 2C"}. */
-    static List<Card> cards(String spec) {
+    private static List<Card> cards(String spec) {
         List<Card> parsed = new ArrayList<>();
         for (String token : spec.trim().split("\\s+")) {
             if (token.isEmpty()) {
@@ -252,12 +252,12 @@ final class ViewsTestData {
     }
 
     /** A fresh 52-card list in a fixed order. */
-    static List<Card> cards() {
+    private static List<Card> cards() {
         return Deck.listAllCards();
     }
 
     /** The code the frontend reads for a card, worked out here so the tests do not reuse the code under test. */
-    static String codeOf(Card card) {
+    private static String codeOf(Card card) {
         String rank = switch (card.rank()) {
             case TWO -> "2";
             case THREE -> "3";
@@ -294,7 +294,7 @@ final class ViewsTestData {
     }
 
     /** Returns the next room of an applied outcome, failing on a refusal. */
-    static Room applied(Outcome outcome) {
+    private static Room applied(Outcome outcome) {
         if (outcome instanceof Outcome.Applied applied) {
             return applied.next();
         }

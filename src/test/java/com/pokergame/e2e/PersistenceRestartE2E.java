@@ -41,6 +41,7 @@ class PersistenceRestartE2E {
         List<String> hostHoleBefore;
         List<String> guestHoleBefore;
         long handNumberBefore;
+        long revisionBeforeRestart;
         int potBefore;
         int hostChipsBefore;
         int guestChipsBefore;
@@ -77,6 +78,7 @@ class PersistenceRestartE2E {
                             && nextActorName.equals(state.path("currentPlayerName").asString()));
 
             handNumberBefore = afterCall.path("handNumber").asLong();
+            revisionBeforeRestart = afterCall.path("stateRevision").asLong();
             potBefore = afterCall.path("pot").asInt();
             hostChipsBefore = AbstractE2ESupport.findPlayer(afterCall, "RestartHost").path("chips").asInt();
             guestChipsBefore = AbstractE2ESupport.findPlayer(afterCall, "RestartGuest").path("chips").asInt();
@@ -99,6 +101,8 @@ class PersistenceRestartE2E {
 
             JsonNode restoredState = client2.getGameState(gameId, hostToken);
             assertThat(restoredState.path("handNumber").asLong()).isEqualTo(handNumberBefore);
+            assertThat(restoredState.path("stateRevision").asLong())
+                    .isGreaterThanOrEqualTo(revisionBeforeRestart);
             assertThat(restoredState.path("phase").asString()).isEqualTo("PRE_FLOP");
             assertThat(restoredState.path("pot").asInt()).isEqualTo(potBefore);
             assertThat(restoredState.path("currentPlayerName").asString()).isEqualTo(nextActorName);

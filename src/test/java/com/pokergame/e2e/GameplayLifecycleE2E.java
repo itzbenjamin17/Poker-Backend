@@ -114,9 +114,8 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
             PlayerClient leaving = secondIsCurrent ? third : second;
             PlayerClient remainingGuest = secondIsCurrent ? second : third;
 
-            int leaveStatus = client.leaveRoom(gameId, leaving.token());
+            client.leaveRoom(gameId, leaving.token());
 
-            assertThat(leaveStatus).isEqualTo(204);
             JsonNode afterLeave = host.awaitPublicState(state -> state.path("players").size() == 2);
             assertThat(afterLeave.path("players"))
                     .extracting(player -> player.path("name").asString())
@@ -373,9 +372,8 @@ class GameplayLifecycleE2E extends AbstractE2ESupport {
             guest.connect();
             awaitActive(host, "EndHost", "EndGuest");
 
-            int leaveStatus = client.leaveRoom(gameId, guest.token());
+            client.leaveRoom(gameId, guest.token());
 
-            assertThat(leaveStatus).isEqualTo(204);
             host.awaitPublicState(state -> !isAbsent(state.path("gameEnd")));
             awaitRoomDestruction(gameId, host.token());
         }

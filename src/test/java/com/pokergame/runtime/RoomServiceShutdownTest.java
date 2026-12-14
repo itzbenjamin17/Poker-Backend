@@ -8,14 +8,19 @@ import static com.pokergame.runtime.RuntimeTestData.requireOk;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.pokergame.room.LobbyPhase;
 import com.pokergame.room.Member;
 import com.pokergame.room.RejectionCode;
-import com.pokergame.room.Room;
 import com.pokergame.room.RoomCommand;
 import com.pokergame.room.ScheduledEvent;
 import com.pokergame.room.ScheduledEventType;
 import com.pokergame.runtime.RuntimeTestData.TestRuntime;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -59,6 +64,68 @@ class RoomServiceShutdownTest {
     }
 
     @Test
+    void givenUnsavedLiveRoomAndUnsavedClosedRoom_whenShuttingDown_thenOneIsSavedAndOneIsDeleted() {
+        service.start();
+        Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
+        Caller.Player carol = runtime.createRoom("carol", buildSettings("Saturday Night"));
+        runtime.faults().failWrites();
+        runtime.join(alice.roomId(), "bob");
+        requireOk(service.submit(carol.roomId(), carol, new RoomCommand.LeaveRoom("carol")));
+        runtime.faults().healWrites();
+
+        service.stop();
+
+        assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().members())
+                .extracting(Member::name)
+                .containsExactly("alice", "bob");
+        assertThat(runtime.disk().wasDeleted(carol.roomId())).isTrue();
+        assertThat(runtime.faults().unsavedRoomIds()).isEmpty();
+    }
+
+    @Test
+    void givenInFlightCommandHoldingRoomLock_whenShuttingDown_thenStopWaitsUntilTheCommandFinishes() throws Exception {
+        service.start();
+        Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
+        runtime.join(alice.roomId(), "bob");
+        CountDownLatch inCommand = new CountDownLatch(1);
+        CountDownLatch releaseCommand = new CountDownLatch(1);
+        runtime.decks().blockNextShuffle(inCommand, releaseCommand);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<?> commandFuture = pool.submit(() -> requireOk(
+                    service.submit(alice.roomId(), alice, new RoomCommand.StartGame("alice"))));
+            assertThat(inCommand.await(2, TimeUnit.SECONDS)).isTrue();
+
+            Future<?> stopFuture = pool.submit((Runnable) service::stop);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (true) {
+                try {
+                    service.create(buildSettings("Probe"), "dave");
+                    if (System.nanoTime() > deadline) {
+                        throw new AssertionError("stop() did not set shuttingDown in time");
+                    }
+                    Thread.onSpinWait();
+                } catch (ServerShuttingDownException expected) {
+                    break;
+                }
+            }
+
+            assertThat(runtime.timers().wasCancelled()).isFalse();
+            assertThat(stopFuture.isDone()).isFalse();
+
+            releaseCommand.countDown();
+            commandFuture.get(2, TimeUnit.SECONDS);
+            stopFuture.get(2, TimeUnit.SECONDS);
+        } finally {
+            releaseCommand.countDown();
+        }
+
+        assertThat(runtime.timers().wasCancelled()).isTrue();
+        assertThat(service.isRunning()).isFalse();
+        assertThat(runtime.disk().findSaved(alice.roomId()).orElseThrow().phase()).isEqualTo(LobbyPhase.IN_GAME);
+    }
+
+    @Test
     void givenSavedRooms_whenShuttingDown_thenOnlyUnsavedRoomsAreWritten() {
         service.start();
         runtime.createRoom(buildSettings("Friday Night"));
@@ -86,13 +153,13 @@ class RoomServiceShutdownTest {
         service.start();
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
         service.onSocketConnected(alice, "alice-tab-1");
-        Room before = runtime.disk().findSaved(alice.roomId()).orElseThrow();
+        int writes = runtime.faults().getWriteCount();
         runtime.publisher().clear();
         service.stop();
 
         service.onSocketDisconnected(alice, "alice-tab-1");
 
-        assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
+        assertThat(runtime.faults().getWriteCount()).isEqualTo(writes);
         assertThat(runtime.timers().findRunningGrace(alice.roomId(), "alice")).isEmpty();
         assertThat(runtime.publisher().getSent()).isEmpty();
     }
@@ -101,14 +168,14 @@ class RoomServiceShutdownTest {
     void givenShutdownBegun_whenAPlayersFirstTabOpens_thenNothingChanges() {
         service.start();
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
-        Room before = runtime.disk().findSaved(alice.roomId()).orElseThrow();
+        int writes = runtime.faults().getWriteCount();
         runtime.publisher().clear();
         service.stop();
 
         Result<Void> result = service.onSocketConnected(alice, "alice-tab-1");
 
         assertThat(result).isEqualTo(new Result.Ok<Void>(null));
-        assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
+        assertThat(runtime.faults().getWriteCount()).isEqualTo(writes);
         assertThat(runtime.publisher().getSent()).isEmpty();
     }
 
@@ -116,7 +183,7 @@ class RoomServiceShutdownTest {
     void givenShutdownBegun_whenATimerFires_thenNothingChanges() {
         service.start();
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
-        Room before = runtime.disk().findSaved(alice.roomId()).orElseThrow();
+        int writes = runtime.faults().getWriteCount();
         ScheduledEvent lobbyTimer = runtime.timers().findRunning(alice.roomId(), ScheduledEventType.LOBBY_INACTIVITY)
                 .orElseThrow();
         runtime.publisher().clear();
@@ -125,7 +192,7 @@ class RoomServiceShutdownTest {
 
         runtime.timers().fire(alice.roomId(), lobbyTimer);
 
-        assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
+        assertThat(runtime.faults().getWriteCount()).isEqualTo(writes);
         assertThat(runtime.disk().wasDeleted(alice.roomId())).isFalse();
         assertThat(runtime.publisher().getSent()).isEmpty();
     }
@@ -135,14 +202,14 @@ class RoomServiceShutdownTest {
         service.start();
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
         Caller.Player bob = runtime.join(alice.roomId(), "bob");
-        Room before = runtime.disk().findSaved(alice.roomId()).orElseThrow();
+        int writes = runtime.faults().getWriteCount();
         runtime.publisher().clear();
         service.stop();
 
         assertThatThrownBy(() -> service.submit(alice.roomId(), bob, new RoomCommand.LeaveRoom("bob")))
                 .isInstanceOf(ServerShuttingDownException.class);
 
-        assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
+        assertThat(runtime.faults().getWriteCount()).isEqualTo(writes);
         assertThat(runtime.publisher().getSent()).isEqualTo(List.of());
     }
 
@@ -150,7 +217,7 @@ class RoomServiceShutdownTest {
     void givenShutdownBegun_whenAMemberReadsAnExpiredLobby_thenRoomExpiredAndTheLobbyStaysSaved() {
         service.start();
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
-        Room before = runtime.disk().findSaved(alice.roomId()).orElseThrow();
+        int writes = runtime.faults().getWriteCount();
         runtime.advance(LOBBY_INACTIVITY);
         runtime.publisher().clear();
         service.stop();
@@ -158,7 +225,7 @@ class RoomServiceShutdownTest {
         Result<?> result = service.readRoom(alice.roomId(), alice);
 
         assertRejected(result, RejectionCode.ROOM_EXPIRED);
-        assertThat(runtime.disk().findSaved(alice.roomId())).contains(before);
+        assertThat(runtime.faults().getWriteCount()).isEqualTo(writes);
         assertThat(runtime.publisher().getSent()).isEqualTo(List.of());
     }
 

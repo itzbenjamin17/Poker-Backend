@@ -1,5 +1,7 @@
 package com.pokergame.testutil;
 
+import static java.util.Objects.requireNonNull;
+
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -24,8 +26,10 @@ public final class MutableClock extends Clock {
     }
 
     private MutableClock(AtomicLong epochMs, ZoneId zone) {
-        this.epochMs = Objects.requireNonNull(epochMs, "epochMs must not be null");
-        this.zone = Objects.requireNonNull(zone, "zone must not be null");
+        requireNonNull(epochMs, "epochMs must not be null");
+        requireNonNull(zone, "zone must not be null");
+        this.epochMs = epochMs;
+        this.zone = zone;
     }
 
     /**
@@ -55,8 +59,8 @@ public final class MutableClock extends Clock {
     /** {@inheritDoc} */
     @Override
     public Clock withZone(ZoneId zone) {
-        ZoneId targetZone = Objects.requireNonNull(zone, "zone must not be null");
-        return Objects.equals(this.zone, targetZone) ? this : new MutableClock(epochMs, targetZone);
+        requireNonNull(zone, "zone must not be null");
+        return Objects.equals(this.zone, zone) ? this : new MutableClock(epochMs, zone);
     }
 
     /** {@inheritDoc} */

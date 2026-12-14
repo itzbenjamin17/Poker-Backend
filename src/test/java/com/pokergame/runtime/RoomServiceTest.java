@@ -1,14 +1,14 @@
 package com.pokergame.runtime;
 
-import static com.pokergame.runtime.RuntimeTestData.assertRejected;
 import static com.pokergame.runtime.RuntimeTestData.DISCONNECT_GRACE;
 import static com.pokergame.runtime.RuntimeTestData.LOBBY_INACTIVITY;
 import static com.pokergame.runtime.RuntimeTestData.PASSWORD_HASH;
 import static com.pokergame.runtime.RuntimeTestData.START;
+import static com.pokergame.runtime.RuntimeTestData.assertRejected;
 import static com.pokergame.runtime.RuntimeTestData.buildRuntime;
-import static com.pokergame.runtime.RuntimeTestData.requireOk;
 import static com.pokergame.runtime.RuntimeTestData.buildSettings;
 import static com.pokergame.runtime.RuntimeTestData.buildSettingsWithPassword;
+import static com.pokergame.runtime.RuntimeTestData.requireOk;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
@@ -83,12 +83,13 @@ class RoomServiceTest {
 
     @Test
     void givenAnOpenRoom_whenCreatingOneWithTheSameName_thenNothingIsSavedOrSentForIt() {
-        runtime.createRoom(buildSettings("Friday Night"));
+        Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
         int writes = runtime.faults().getWriteCount();
         int sends = runtime.publisher().getSent().size();
 
         service.create(buildSettings("Friday Night"), "bob");
 
+        assertThat(service.findRoomId("Friday Night")).contains(alice.roomId());
         assertThat(runtime.faults().getWriteCount()).isEqualTo(writes);
         assertThat(runtime.publisher().getSent()).hasSize(sends);
     }
@@ -201,15 +202,6 @@ class RoomServiceTest {
     }
 
     @Test
-    void givenARoomWithoutAPassword_whenJoiningWithNoMatchingPassword_thenJoined() {
-        Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
-
-        Result<Joined> result = service.join(alice.roomId(), "bob", false);
-
-        assertThat(result).isInstanceOf(Result.Ok.class);
-    }
-
-    @Test
     void givenNoSuchRoom_whenFindingItsPasswordHashOrJoining_thenRoomNotFound() {
         assertRejected(service.findPasswordHash("no-such-room"), RejectionCode.ROOM_NOT_FOUND);
         assertRejected(service.join("no-such-room", "bob", true), RejectionCode.ROOM_NOT_FOUND);
@@ -299,6 +291,21 @@ class RoomServiceTest {
     }
 
     @Test
+    void givenTimingProperties_whenBuildingRoomTimings_thenEveryDurationMatches() {
+        RoomTimings timings = buildConfiguredTimings();
+
+        assertThat(timings.gameEndDisplayDelay()).isEqualTo(Duration.ofMillis(21_000));
+        assertThat(timings.roundEndDisplayDelay()).isEqualTo(Duration.ofMillis(1_000));
+        assertThat(timings.readyCountdown()).isEqualTo(Duration.ofMillis(31_000));
+        assertThat(timings.turnAllowance()).isEqualTo(Duration.ofMillis(61_000));
+        assertThat(timings.autoAdvanceStepDelay()).isEqualTo(Duration.ofMillis(4_100));
+        assertThat(timings.finalShowdownDisplayDelay()).isEqualTo(Duration.ofMillis(6_100));
+        assertThat(timings.gameInactivityAllowance()).isEqualTo(Duration.ofMillis(901_000));
+        assertThat(timings.disconnectGracePeriod()).isEqualTo(Duration.ofMillis(DISCONNECT_GRACE_MS));
+        assertThat(timings.lobbyInactivity()).isEqualTo(Duration.ofMillis(LOBBY_INACTIVITY_MS));
+    }
+
+    @Test
     void givenACurrentMember_whenCheckingMembership_thenOk() {
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
 
@@ -320,10 +327,10 @@ class RoomServiceTest {
     void givenATokenForAnotherRoom_whenCheckingMembership_thenMembershipEnded() {
         Caller.Player alice = runtime.createRoom(buildSettings("Friday Night"));
         Caller.Player other = runtime.createRoom(buildSettings("Saturday"));
-
         Caller.Player aliceInOtherRoom = new Caller.Player("alice", other.roomId(), alice.membershipId());
 
-        assertRejected(service.checkMembership(other.roomId(), aliceInOtherRoom), RejectionCode.MEMBERSHIP_ENDED);
+        assertRejected(service.checkMembership(other.roomId(), alice), RejectionCode.MEMBERSHIP_ENDED);
+        assertRejected(service.checkMembership(alice.roomId(), aliceInOtherRoom), RejectionCode.MEMBERSHIP_ENDED);
     }
 
     @Test

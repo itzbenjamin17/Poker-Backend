@@ -33,7 +33,7 @@ final class RuntimeTestData {
         return new RoomSettings(roomName, 10, 5, 10, 200, Optional.empty());
     }
 
-    /** {@link #settings} with the password whose hash is {@link #PASSWORD_HASH}. */
+    /** {@link #buildSettings} with the password whose hash is {@link #PASSWORD_HASH}. */
     static RoomSettings buildSettingsWithPassword(String roomName) {
         return new RoomSettings(roomName, 10, 5, 10, 200, Optional.of(PASSWORD_HASH));
     }
@@ -138,9 +138,18 @@ final class RuntimeTestData {
         Caller.Player findPlayerToAct(HeadsUp players) {
             PublicGameStateResponse state = requireOk(service.readPublicState(players.alice().roomId(),
                     players.alice()));
-            boolean aliceToAct = state.players().stream()
-                    .anyMatch(player -> player.name().equals("alice") && player.isCurrentPlayer());
-            return aliceToAct ? players.alice() : players.bob();
+            if (isCurrentPlayer(state, "alice")) {
+                return players.alice();
+            }
+            if (isCurrentPlayer(state, "bob")) {
+                return players.bob();
+            }
+            throw new AssertionError("Neither alice nor bob is the current player in state: " + state);
+        }
+
+        private static boolean isCurrentPlayer(PublicGameStateResponse state, String playerName) {
+            return state.players().stream()
+                    .anyMatch(player -> player.name().equals(playerName) && player.isCurrentPlayer());
         }
     }
 }

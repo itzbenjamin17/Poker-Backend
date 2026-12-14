@@ -138,9 +138,13 @@ class RoomGameEndTest {
     void givenCountdown_whenTheInactivityTimerFires_thenTheReadyGateCloses() {
         Room countdown = handle(act(RoomTestData.startedWith(deck(""), "bob"), "bob", FOLD), new PlayerReady("alice"));
 
-        Room abandoned = fire(countdown, GAME_INACTIVITY);
+        Room abandoned = handle(countdown, firing(countdown, ScheduledEventKey.of(GAME_INACTIVITY)), LATER);
 
+        assertThat(abandoned.phase()).isEqualTo(LobbyPhase.FINISHED);
         assertThat(game(abandoned).readyGate()).isEqualTo(ReadyGateState.CLOSED);
+        assertThat(game(abandoned).gameEnd()).map(GameEnd::abandoned).contains(true);
+        assertThat(abandoned.scheduledEvents().keySet()).containsExactly(ScheduledEventKey.of(CLEANUP));
+        assertThat(deadline(abandoned, CLEANUP)).isEqualTo(LATER.plus(TIMINGS.gameEndDisplayDelay()));
     }
 
     @Test

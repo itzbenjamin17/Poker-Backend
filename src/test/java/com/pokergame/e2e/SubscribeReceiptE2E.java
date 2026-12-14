@@ -2,21 +2,11 @@ package com.pokergame.e2e;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.pokergame.PokerApplication;
 import java.time.Duration;
-import java.util.List;
-import java.util.UUID;
 import java.util.function.Predicate;
-import org.awaitility.Awaitility;
-import org.awaitility.core.ConditionFactory;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.messaging.simp.stomp.StompCommand;
-import org.springframework.test.context.ActiveProfiles;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -24,38 +14,14 @@ import tools.jackson.databind.JsonNode;
  * user destinations.
  */
 @Tag("e2e")
-@SpringBootTest(
-        classes = PokerApplication.class,
-        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
-class SubscribeReceiptE2E {
-
-    private static final Duration TIMEOUT = Duration.ofSeconds(15);
-    private static final String PRIVATE_QUEUE = "/user/queue/private";
-
-    @LocalServerPort
-    private int port;
-
-    private PokerTestClient client;
-
-    @BeforeEach
-    void setUp() {
-        client = new PokerTestClient(port, TIMEOUT);
-    }
-
-    @AfterEach
-    void tearDown() {
-        if (client != null) {
-            client.close();
-        }
-    }
+class SubscribeReceiptE2E extends AbstractE2ESupport {
 
     @Test
-    void subscribeWithReceiptReceivesExactlyOneReceiptPerDestinationKind() {
-        String roomName = uniqueRoomName();
+    void givenSubscribedClient_whenSubscribingWithReceipt_thenReceivesOneReceiptPerDestination() {
+        String roomName = uniqueRoomName("receipt-room");
         HostedSession alice = createRoomAndConnect(roomName, "Alice");
         String roomId = alice.roomId();
-        PokerTestClient.StompConnection conn = alice.connection();
+        StompTestClient.StompConnection conn = alice.connection();
 
         conn.subscribe("sub-room", "/room/" + roomId, "rcpt-room");
         awaitReceipt(conn, "rcpt-room");
@@ -68,14 +34,14 @@ class SubscribeReceiptE2E {
         conn.subscribe("sub-game", "/game/" + roomId, "rcpt-game");
         awaitReceipt(conn, "rcpt-game");
 
-        conn.subscribe("sub-private", PRIVATE_QUEUE, "rcpt-private");
+        conn.subscribe("sub-private", PokerTestClient.PRIVATE_QUEUE, "rcpt-private");
         awaitReceipt(conn, "rcpt-private");
 
         // Start immediately after both receipts; receiving both the public hand-1 broadcast and
         // private hole cards proves both subscriptions were recorded before their RECEIPTs.
         client.startGame(roomId, alice.token());
         awaitMessage(conn, "/game/" + roomId, json -> json.path("handNumber").asInt() == 1);
-        awaitMessage(conn, PRIVATE_QUEUE, json -> json.path("holeCards").size() == 2);
+        awaitMessage(conn, PokerTestClient.PRIVATE_QUEUE, json -> json.path("holeCards").size() == 2);
 
         assertThat(conn.receiptsFor("rcpt-room")).hasSize(1);
         assertThat(conn.receiptsFor("rcpt-game")).hasSize(1);
@@ -86,30 +52,30 @@ class SubscribeReceiptE2E {
     }
 
     @Test
-    void refusedSubscribeToAnotherRoomGetsErrorAndNoReceipt() {
-        HostedSession alice = createRoomAndConnect(uniqueRoomName(), "Alice");
-        String otherRoomId = client.createRoom(uniqueRoomName(), "Bob").path("roomId").asString();
+    void givenAnotherRoom_whenSubscribingWithReceipt_thenReceivesErrorAndNoReceipt() {
+        HostedSession alice = createRoomAndConnect(uniqueRoomName("receipt-room"), "Alice");
+        String otherRoomId = client.createRoom(uniqueRoomName("receipt-other"), "Bob").path("roomId").asString();
 
         assertRefusedSubscribe(alice.connection(), "/room/" + otherRoomId, "rcpt-refused-room");
         assertRefusedSubscribe(client.connect(alice.token()), "/game/" + otherRoomId, "rcpt-refused-game");
     }
 
     @Test
-    void subscribeWithoutReceiptBehavesAsBefore() {
-        String roomName = uniqueRoomName();
+    void givenClient_whenSubscribingWithoutReceipt_thenBroadcastsWorkWithNoReceipt() {
+        String roomName = uniqueRoomName("receipt-room");
         HostedSession alice = createRoomAndConnect(roomName, "Alice");
         String roomId = alice.roomId();
-        PokerTestClient.StompConnection conn = alice.connection();
+        StompTestClient.StompConnection conn = alice.connection();
 
         conn.subscribe("sub-room", "/room/" + roomId, null);
         conn.subscribe("sub-game", "/game/" + roomId, null);
-        conn.subscribe("sub-private", PRIVATE_QUEUE, null);
+        conn.subscribe("sub-private", PokerTestClient.PRIVATE_QUEUE, null);
 
         // Sending /ready before game start triggers private ACTION_ERROR feedback while keeping the
         // session open; 250ms polling (4/sec) stays under the 5 msg/sec WebSocket rate limit.
         await().pollInterval(Duration.ofMillis(250)).until(() -> {
             conn.send("/app/" + roomId + "/ready");
-            return conn.hasMessage(PRIVATE_QUEUE, json -> !json.path("type").asString().isBlank());
+            return conn.hasMessage(PokerTestClient.PRIVATE_QUEUE, json -> !json.path("type").asString().isBlank());
         });
 
         client.joinRoom(roomName, "Bob");
@@ -131,28 +97,21 @@ class SubscribeReceiptE2E {
     }
 
     private void assertRefusedSubscribe(
-            PokerTestClient.StompConnection conn, String destination, String receiptId) {
+            StompTestClient.StompConnection conn, String destination, String receiptId) {
+        conn.allowExpectedError();
         conn.subscribe("sub-refused", destination, receiptId);
 
-        await().until(() -> conn.isClosed() && !conn.framesOf(StompCommand.ERROR).isEmpty());
-
-        List<PokerTestClient.StompFrame> errors = conn.framesOf(StompCommand.ERROR);
-        assertThat(errors).isNotEmpty();
-        assertThat(errors.getFirst().headers().getMessage()).isNotBlank();
+        conn.awaitClosedWithError();
         assertThat(conn.framesOf(StompCommand.RECEIPT)).isEmpty();
     }
 
-    private void awaitReceipt(PokerTestClient.StompConnection conn, String receiptId) {
+    private void awaitReceipt(StompTestClient.StompConnection conn, String receiptId) {
         await().until(() -> !conn.receiptsFor(receiptId).isEmpty());
     }
 
     private void awaitMessage(
-            PokerTestClient.StompConnection conn, String destination, Predicate<JsonNode> matcher) {
+            StompTestClient.StompConnection conn, String destination, Predicate<JsonNode> matcher) {
         await().until(() -> conn.hasMessage(destination, matcher));
-    }
-
-    private ConditionFactory await() {
-        return Awaitility.await().atMost(TIMEOUT);
     }
 
     private static boolean containsPlayer(JsonNode playersNode, String expectedName) {
@@ -164,10 +123,6 @@ class SubscribeReceiptE2E {
         return false;
     }
 
-    private static String uniqueRoomName() {
-        return "receipt-room-" + UUID.randomUUID();
-    }
-
-    private record HostedSession(String roomId, String token, PokerTestClient.StompConnection connection) {
+    private record HostedSession(String roomId, String token, StompTestClient.StompConnection connection) {
     }
 }

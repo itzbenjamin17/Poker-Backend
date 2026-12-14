@@ -23,6 +23,7 @@ import tools.jackson.databind.JsonNode;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "poker.rate-limiting.enabled=true")
 @ActiveProfiles({"test", "e2e"})
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @DisplayName("Rate limit E2E")
 class RateLimitE2E extends AbstractE2ESupport {
 
@@ -110,7 +111,6 @@ class RateLimitE2E extends AbstractE2ESupport {
     }
 
     @Test
-    @DirtiesContext(methodMode = DirtiesContext.MethodMode.AFTER_METHOD)
     @DisplayName("should return 429 before JWT validation once the REST create rate limit is exhausted")
     void givenRestCreateRateLimitExhausted_whenCallingWithMalformedJwt_thenReturn429Before401() {
         String oversizedName = "A".repeat(51);

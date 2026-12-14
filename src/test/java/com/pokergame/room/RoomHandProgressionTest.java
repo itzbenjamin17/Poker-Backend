@@ -4,16 +4,18 @@ import static com.pokergame.room.PlayerAction.ALL_IN;
 import static com.pokergame.room.PlayerAction.CALL;
 import static com.pokergame.room.PlayerAction.CHECK;
 import static com.pokergame.room.PlayerAction.FOLD;
-import static com.pokergame.room.PlayerAction.RAISE;
 import static com.pokergame.room.RoomTestData.act;
+import static com.pokergame.room.RoomTestData.deadline;
 import static com.pokergame.room.RoomTestData.deck;
 import static com.pokergame.room.RoomTestData.fire;
 import static com.pokergame.room.RoomTestData.game;
 import static com.pokergame.room.RoomTestData.handle;
+import static com.pokergame.room.RoomTestData.outcome;
 import static com.pokergame.room.RoomTestData.player;
 import static com.pokergame.room.RoomTestData.runOut;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.pokergame.room.DomainEvent.MembershipEnded;
 import com.pokergame.room.Outcome.Applied;
 import com.pokergame.room.Outcome.Rejected;
 import com.pokergame.room.RoomCommand.JoinRoom;
@@ -38,6 +40,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 /** Dealing, streets, the button and the ready gate through {@link Room#handle}. */
 @Tag("unit")
 class RoomHandProgressionTest {
+
+    private static final RoomTimings DELAYED_TIMINGS = new RoomTimings(Duration.ofSeconds(20), Duration.ofSeconds(3),
+            Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(4), Duration.ofSeconds(6),
+            Duration.ofMinutes(15), Duration.ofMinutes(2), Duration.ofMinutes(30));
 
     @Test
     void givenLobbyOfTwo_whenTheHostStarts_thenTheFirstHandIsDealtWithATurnTimer() {
@@ -120,13 +126,14 @@ class RoomHandProgressionTest {
             assertThat(player(room, "player" + busting).chips()).isZero();
             room = RoomTestData.readyAll(room, bustDeck(names, "player" + (busting - 1)));
             assertThat(game(room).activePlayers()).hasSize(busting);
-            assertSeatsFollowTheButton(room, previousDealer);
+            assertSeatsFollowTheButton(room, names, previousDealer);
         }
     }
 
     @ParameterizedTest(name = "{0} seats")
     @ValueSource(ints = {2, 3, 4, 5, 6})
     void givenEveryMixOfActions_whenTheTurnMoves_thenItGoesToTheNextSeatThatCanAct(int seats) {
+        List<String> names = List.of("alice", "bob", "carol", "dave", "erin", "frank").subList(0, seats);
         int combinations = (int) Math.pow(3, seats);
         for (int code = 0; code < combinations; code++) {
             Room room = startedTable(seats);
@@ -140,7 +147,7 @@ class RoomHandProgressionTest {
                 if (game(next).phase() == GamePhase.PRE_FLOP && !next.autoAdvancing()) {
                     assertThat(game(next).currentPlayer()).map(Player::name)
                             .as("mix %d, after %s", code, actor.name())
-                            .contains(nextSeatThatCanAct(next, actor.name()));
+                            .contains(nextSeatThatCanAct(next, names, actor.name()));
                 }
                 room = next;
             }
@@ -153,12 +160,13 @@ class RoomHandProgressionTest {
     @ValueSource(longs = {1, 2, 3, 4, 5, 6, 7, 8})
     void givenRandomTournament_whenEveryHandStarts_thenSeatsFollowTheRules(long seed) {
         Random random = new Random(seed);
+        List<String> names = List.of("alice", "bob", "carol", "dave", "erin");
         Room room = handle(RoomTestData.lobbyOf(RoomTestData.settings(6, 60), "bob", "carol", "dave", "erin"),
                 new RoomCommand.StartGame("alice"), RoomTestData.shuffled(random));
         Optional<String> previousDealer = Optional.of("alice");
 
         for (int hand = 0; hand < 40 && !RoomTestData.decided(room); hand++) {
-            assertSeatsFollowTheButton(room, previousDealer);
+            assertSeatsFollowTheButton(room, names, previousDealer);
             previousDealer = game(room).seating().dealer();
             for (int move = 0; move < 200 && !game(room).handSettled(); move++) {
                 room = RoomTestData.randomMove(room, random);
@@ -224,19 +232,15 @@ class RoomHandProgressionTest {
 
     @Test
     void givenSmallBlindAllInFromTheBlind_whenTheHandStarts_thenTheCardsAreDealtOut() {
-        // Buy-in 20. Alice folds two hands and ties the third, so she starts the fourth on the button with 5 chips.
-        Room room = act(RoomTestData.startedWith(RoomTestData.settings(6, 20), deck(""), "bob"), "bob", RAISE, 15);
-        room = act(room, "alice", FOLD);
-        room = act(RoomTestData.readyAll(room, deck("")), "alice", FOLD);
-        room = runOut(RoomTestData.readyAll(room, deck("2C 3D 2D 3C AS KS QS JS 10S")));
-        assertThat(player(room, "alice").chips()).isEqualTo(5);
+        // Buy-in 15: alice loses her big blind of 10 in hand 1, so she starts hand 2 as small blind with 5 chips.
+        Room first = act(act(RoomTestData.startedWith(RoomTestData.settings(6, 15), deck(""), "bob"),
+                "bob", CALL), "alice", FOLD);
+        Room second = readyAll(first);
 
-        Room fourth = RoomTestData.readyAll(room, deck(""));
-
-        assertThat(game(fourth).seating().smallBlind()).contains("alice");
-        assertThat(player(fourth, "alice").allIn()).isTrue();
-        assertThat(fourth.autoAdvancing()).isTrue();
-        assertThat(fourth.legalActions("alice")).isEmpty();
+        assertThat(game(second).seating().smallBlind()).contains("alice");
+        assertThat(player(second, "alice").allIn()).isTrue();
+        assertThat(second.autoAdvancing()).isTrue();
+        assertThat(second.legalActions("alice")).isEmpty();
     }
 
     @Test
@@ -279,13 +283,10 @@ class RoomHandProgressionTest {
 
     @Test
     void givenRoundEndDelay_whenTheShowdownSettles_thenTheGateOpensWhenTheDelayEnds() {
-        RoomTimings delayed = new RoomTimings(Duration.ofSeconds(20), Duration.ofSeconds(3), Duration.ofSeconds(30),
-                Duration.ofSeconds(60), Duration.ofSeconds(4), Duration.ofSeconds(6), Duration.ofMinutes(15),
-                Duration.ofMinutes(2), Duration.ofMinutes(30));
         Room room = RoomTestData.startedWith(deck(""), "bob");
 
         Room settled = RoomTestData.applied(room.handle(new RoomCommand.PlayerActed("bob", FOLD, 0),
-                RoomTestData.NOW, deck(""), delayed));
+                RoomTestData.NOW, deck(""), DELAYED_TIMINGS));
 
         assertThat(game(settled).readyGate()).isEqualTo(ReadyGateState.CLOSED);
         ScheduledEvent readyOpen = settled.scheduledEvents().get(ScheduledEventKey.of(ScheduledEventType.READY_OPEN));
@@ -293,11 +294,51 @@ class RoomHandProgressionTest {
 
         Instant later = RoomTestData.NOW.plusSeconds(3);
         Room opened = RoomTestData.applied(settled.handle(new TimerFired(ScheduledEventType.READY_OPEN,
-                Optional.empty(), readyOpen.timerVersion()), later, deck(""), delayed));
+                Optional.empty(), readyOpen.timerVersion()), later, deck(""), DELAYED_TIMINGS));
         assertThat(game(opened).readyGate()).isEqualTo(ReadyGateState.COUNTING_DOWN);
         assertThat(opened.scheduledEvents()).doesNotContainKey(ScheduledEventKey.of(ScheduledEventType.READY_OPEN));
         assertThat(opened.scheduledEvents().get(ScheduledEventKey.of(ScheduledEventType.READY_TIMEOUT)).at())
-                .isEqualTo(later.plus(delayed.readyCountdown()));
+                .isEqualTo(later.plus(DELAYED_TIMINGS.readyCountdown()));
+    }
+
+    @Test
+    void givenRoundEndDelay_whenReadyingBeforeGateOpens_thenRefusedAsReadyGateClosed() {
+        Room started = RoomTestData.startedWith(deck(""), "bob");
+        Room settled = RoomTestData.applied(started.handle(new RoomCommand.PlayerActed("bob", FOLD, 0),
+                RoomTestData.NOW, deck(""), DELAYED_TIMINGS));
+
+        assertThat(ready(settled, "alice")).isEqualTo(
+                new Rejected(RejectionCode.READY_GATE_CLOSED, "The ready check has already closed."));
+    }
+
+    @Test
+    void givenRoundEndDelayAndOpenedGate_whenStaleReadyOpenFires_thenIgnored() {
+        Room started = RoomTestData.startedWith(deck(""), "bob");
+        Room settled = RoomTestData.applied(started.handle(new RoomCommand.PlayerActed("bob", FOLD, 0),
+                RoomTestData.NOW, deck(""), DELAYED_TIMINGS));
+        TimerFired readyOpen = RoomTestData.firing(settled, ScheduledEventKey.of(ScheduledEventType.READY_OPEN));
+        Room opened = RoomTestData.applied(settled.handle(
+                readyOpen, RoomTestData.NOW.plusSeconds(3), deck(""), DELAYED_TIMINGS));
+
+        assertThat(opened.handle(readyOpen, RoomTestData.NOW.plusSeconds(4), deck(""), DELAYED_TIMINGS))
+                .isEqualTo(new Applied(opened, List.of()));
+    }
+
+    @Test
+    void givenRoundEndDelayWithFewerThanTwoEligible_whenReadyOpenFires_thenGateWaitsForPlayers() {
+        Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
+        Room settled = RoomTestData.applied(room.handle(new RoomCommand.PlayerActed("bob", FOLD, 0),
+                RoomTestData.NOW, deck(""), DELAYED_TIMINGS));
+        settled = RoomTestData.applied(settled.handle(new RoomCommand.PlayerActed("carol", FOLD, 0),
+                RoomTestData.NOW, deck(""), DELAYED_TIMINGS));
+        Room twoDisconnected = handle(handle(settled, new PlayerDisconnected("bob")), new PlayerDisconnected("carol"));
+
+        Room waiting = RoomTestData.applied(twoDisconnected.handle(
+                RoomTestData.firing(twoDisconnected, ScheduledEventKey.of(ScheduledEventType.READY_OPEN)),
+                RoomTestData.NOW.plusSeconds(3), deck(""), DELAYED_TIMINGS));
+
+        assertThat(game(waiting).readyGate()).isEqualTo(ReadyGateState.WAITING_FOR_PLAYERS);
+        assertThat(waiting.scheduledEvents()).doesNotContainKey(ScheduledEventKey.of(ScheduledEventType.READY_TIMEOUT));
     }
 
     @Test
@@ -336,11 +377,10 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenPlayerAlreadyReady_whenTheyMarkReadyAgain_thenNothingChanges() {
+    void givenPlayerNotReady_whenTheyMarkUnready_thenNothingChanges() {
         Room room = act(act(RoomTestData.startedWith(deck(""), "bob", "carol"), "bob", FOLD), "carol", FOLD);
-        Room ready = handle(room, new PlayerReady("alice"));
 
-        assertThat(ready(ready, "alice")).isEqualTo(new Applied(ready, List.of()));
+        assertThat(unready(room, "alice")).isEqualTo(new Applied(room, List.of()));
     }
 
     @Test
@@ -424,21 +464,16 @@ class RoomHandProgressionTest {
         Room room = act(act(RoomTestData.startedWith(deck(""), "bob", "carol"), "bob", ALL_IN), "carol", ALL_IN);
         room = act(room, "alice", ALL_IN);
 
-        Room next = handle(room, new LeaveRoom("carol"));
+        Applied applied = (Applied) outcome(room, new LeaveRoom("carol"));
+        Room next = applied.next();
 
+        assertThat(applied.events()).containsExactly(new MembershipEnded("carol", "membership-carol"));
+        assertThat(next.autoAdvancing()).isTrue();
         assertThat(game(next).player("carol")).isEmpty();
         assertThat(game(next).currentPlayer()).isEmpty();
-    }
-
-    @Test
-    void givenNewHandDealt_whenTheBettingStarts_thenSomeoneHasTheTurnAgain() {
-        Room room = RoomTestData.startedWith(deck(""), "bob", "carol");
-        room = act(room, game(room).currentPlayer().orElseThrow().name(), FOLD);
-        room = act(room, game(room).currentPlayer().orElseThrow().name(), FOLD);
-
-        Room next = RoomTestData.readyAll(room, deck(""));
-
-        assertThat(game(next).currentPlayer()).isPresent();
+        Room settled = runOut(next);
+        assertThat(game(settled).handSettled()).isTrue();
+        assertThat(player(settled, "alice").chips() + player(settled, "bob").chips()).isEqualTo(600);
     }
 
     @Test
@@ -500,17 +535,21 @@ class RoomHandProgressionTest {
 
     @ParameterizedTest(name = "{0} {1} {2}")
     @CsvSource(delimiter = '|', textBlock = """
-            LOBBY     | READY   | alice   | GAME_NOT_FOUND    | Game not found
-            MID_HAND  | READY   | alice   | READY_GATE_CLOSED | The ready check has already closed.
-            MID_HAND  | UNREADY | alice   | READY_GATE_CLOSED | The ready check has already closed.
-            COUNTDOWN | READY   | mallory | NOT_IN_GAME       | You are no longer part of this game.
-            COUNTDOWN | UNREADY | mallory | NOT_IN_GAME       | You are no longer part of this game.
+            LOBBY               | READY   | alice   | GAME_NOT_FOUND    | Game not found
+            LOBBY               | UNREADY | alice   | GAME_NOT_FOUND    | Game not found
+            MID_HAND            | READY   | alice   | READY_GATE_CLOSED | The ready check has already closed.
+            MID_HAND            | UNREADY | alice   | READY_GATE_CLOSED | The ready check has already closed.
+            WAITING_FOR_PLAYERS | READY   | bob     | READY_GATE_CLOSED | The ready check has already closed.
+            WAITING_FOR_PLAYERS | UNREADY | bob     | READY_GATE_CLOSED | The ready check has already closed.
+            COUNTDOWN           | READY   | mallory | NOT_IN_GAME       | You are no longer part of this game.
+            COUNTDOWN           | UNREADY | mallory | NOT_IN_GAME       | You are no longer part of this game.
             """)
     void givenNoCountdownOrNoSeat_whenChangingTheReadyMark_thenRefusedWithItsReason(
             String state, String command, String player, RejectionCode code, String reason) {
         Room room = switch (state) {
             case "LOBBY" -> RoomTestData.lobbyOf("bob");
             case "MID_HAND" -> RoomTestData.startedWith(deck(""), "bob");
+            case "WAITING_FOR_PLAYERS" -> waitingForAlice();
             default -> act(RoomTestData.startedWith(deck(""), "bob"), "bob", FOLD);
         };
 
@@ -554,18 +593,12 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenGateWaitingForPlayers_whenReadyingUp_thenTheReadyCheckHasClosed() {
-        Room room = waitingForAlice();
-
-        assertThat(ready(room, "bob")).isEqualTo(new Rejected(RejectionCode.READY_GATE_CLOSED,
-                "The ready check has already closed."));
-    }
-
-    @Test
     void givenGateWaitingForPlayers_whenASecondEligibleReconnects_thenTheCountdownOpens() {
         Room reconnected = handle(waitingForAlice(), new PlayerReconnected("alice"));
 
         assertThat(game(reconnected).readyGate()).isEqualTo(ReadyGateState.COUNTING_DOWN);
+        assertThat(deadline(reconnected, ScheduledEventType.READY_TIMEOUT))
+                .isEqualTo(RoomTestData.NOW.plus(RoomTestData.TIMINGS.readyCountdown()));
     }
 
     @Test
@@ -605,11 +638,13 @@ class RoomHandProgressionTest {
     }
 
     @Test
-    void givenPlayerKnockedOut_whenReadyingUp_thenRefusedForBeingOut() {
+    void givenPlayerKnockedOut_whenReadyingOrUnreadying_thenRefusedForBeingOut() {
         Room nextHand = fire(handle(waitingForAlice(), new PlayerReconnected("alice")), ScheduledEventType.READY_TIMEOUT);
         Room nextCountdown = act(nextHand, "alice", FOLD);
 
         assertThat(ready(nextCountdown, "carol")).isEqualTo(new Rejected(RejectionCode.PLAYER_OUT,
+                "You are out of this game."));
+        assertThat(unready(nextCountdown, "carol")).isEqualTo(new Rejected(RejectionCode.PLAYER_OUT,
                 "You are out of this game."));
     }
 
@@ -638,8 +673,12 @@ class RoomHandProgressionTest {
         Applied applied = (Applied) room.handle(new LeaveRoom("carol"), RoomTestData.NOW, deck(""),
                 RoomTestData.TIMINGS);
 
-        assertThat(game(applied.next()).handNumber()).isEqualTo(2);
-        assertThat(game(applied.next()).players()).extracting(Player::name).containsExactly("alice", "bob");
+        Room next = applied.next();
+        assertThat(applied.events()).containsExactly(new MembershipEnded("carol", "membership-carol"));
+        assertThat(game(next).handNumber()).isEqualTo(2);
+        assertThat(game(next).players()).extracting(Player::name).containsExactly("alice", "bob");
+        assertThat(next.scheduledEvents()).doesNotContainKey(ScheduledEventKey.of(ScheduledEventType.READY_TIMEOUT));
+        assertThat(next.scheduledEvents()).containsKey(ScheduledEventKey.of(ScheduledEventType.TURN_TIMEOUT));
     }
 
     @Test
@@ -677,14 +716,13 @@ class RoomHandProgressionTest {
         return room;
     }
 
-    private static void assertSeatsFollowTheButton(Room room, Optional<String> previousDealer) {
+    private static void assertSeatsFollowTheButton(Room room, List<String> fixedSeats, Optional<String> previousDealer) {
         Game game = game(room);
-        List<Player> active = game.activePlayers();
-        String dealer = clockwiseAfter(game, previousDealer).getFirst().name();
-        int d = active.stream().map(Player::name).toList().indexOf(dealer);
+        List<Player> active = clockwiseActive(game, fixedSeats, previousDealer);
+        String dealer = active.getFirst().name();
         int n = active.size();
-        int smallBlind = n == 2 ? d : (d + 1) % n;
-        int firstTurn = n == 2 ? d : (d + 3) % n;
+        int smallBlind = n == 2 ? 0 : 1;
+        int firstTurn = n == 2 ? 0 : 3 % n;
         assertSeats(room, dealer, active.get(smallBlind).name(), active.get((smallBlind + 1) % n).name(),
                 active.get(firstTurn).name());
     }
@@ -729,18 +767,17 @@ class RoomHandProgressionTest {
         return deck(spec + "6S 7S 9H QC KD");
     }
 
-    // The active players clockwise after the anchor in the hand's seat order; the anchor may have left.
-    private static List<Player> clockwiseAfter(Game game, Optional<String> anchor) {
-        List<String> seats = game.seating().handSeatOrder();
-        int start = anchor.map(seats::indexOf).orElse(-1);
+    // The active players clockwise after the anchor in the fixed join order.
+    private static List<Player> clockwiseActive(Game game, List<String> fixedSeats, Optional<String> anchor) {
+        int start = anchor.map(fixedSeats::indexOf).orElse(-1);
         List<Player> clockwise = new ArrayList<>();
-        for (int offset = 1; offset <= seats.size(); offset++) {
-            game.player(seats.get(Math.floorMod(start + offset, seats.size()))).filter(p -> !p.out())
+        for (int offset = 1; offset <= fixedSeats.size(); offset++) {
+            game.player(fixedSeats.get(Math.floorMod(start + offset, fixedSeats.size())))
+                    .filter(p -> !p.out())
                     .ifPresent(clockwise::add);
         }
         return clockwise;
     }
-
 
     private static Room startedTable(int seats) {
         String[] joiners = List.of("bob", "carol", "dave", "erin", "frank").subList(0, seats - 1).toArray(String[]::new);
@@ -756,9 +793,8 @@ class RoomHandProgressionTest {
         return legal.contains(CALL) ? CALL : legal.contains(CHECK) ? CHECK : legal.contains(ALL_IN) ? ALL_IN : FOLD;
     }
 
-    private static String nextSeatThatCanAct(Room room, String actor) {
-        Game game = game(room);
-        return clockwiseAfter(game, Optional.of(actor)).stream()
+    private static String nextSeatThatCanAct(Room room, List<String> fixedSeats, String actor) {
+        return clockwiseActive(game(room), fixedSeats, Optional.of(actor)).stream()
                 .filter(Player::canAct)
                 .findFirst()
                 .orElseThrow()

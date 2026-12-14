@@ -74,6 +74,11 @@ class ShowdownResolverTest {
     }
 
     @Test
+    void givenEmptyContenders_whenDeterminingWinners_thenReturnsEmpty() {
+        assertThat(ShowdownResolver.determineWinners(List.of())).isEmpty();
+    }
+
+    @Test
     void givenSingleWinner_whenDistributing_thenWholePotAndShowdownFlagRecorded() {
         Player a = player("a", HandRank.FLUSH);
         Player b = player("b", HandRank.ONE_PAIR);
@@ -87,16 +92,32 @@ class ShowdownResolverTest {
         assertThat(d.payout().winners()).containsExactly("a");
         assertThat(d.payout().potWinnings()).containsEntry("a", 200);
         assertThat(d.payout().wentToShowdown()).isTrue();
+    }
 
+    @Test
+    void givenFoldWinner_whenDistributing_thenWholePotWonWithoutShowdown() {
         Player foldSurvivor = player("s", HandRank.NO_HAND);
-        PotAllocations foldPot = new PotAllocations(List.of(new PotAllocation(50, List.of(foldSurvivor))),
-                Map.of());
+        PotAllocations foldPot = new PotAllocations(List.of(new PotAllocation(50, List.of(foldSurvivor))), Map.of());
+
         Distribution uncontested = ShowdownResolver.distribute(foldPot, List.of(foldSurvivor), seating("s", "s"),
                 false);
 
         assertThat(chips(uncontested, "s")).isEqualTo(50);
         assertThat(uncontested.payout().winners()).containsExactly("s");
         assertThat(uncontested.payout().wentToShowdown()).isFalse();
+    }
+
+    @Test
+    void givenPotWithNoEligibleWinners_whenDistributing_thenPotBecomesRemainder() {
+        Player a = player("a", HandRank.FLUSH);
+        PotAllocations pots = new PotAllocations(List.of(new PotAllocation(75, List.of())), Map.of());
+
+        Distribution d = ShowdownResolver.distribute(pots, List.of(a), seating("a", "a"), true);
+
+        assertThat(d.payout().remainder()).isEqualTo(75);
+        assertThat(d.payout().winners()).isEmpty();
+        assertThat(d.payout().potWinnings()).isEmpty();
+        assertThat(chips(d, "a")).isZero();
     }
 
     @Test
@@ -176,18 +197,20 @@ class ShowdownResolverTest {
     @Test
     void givenMainAndSidePotWithRefund_whenDistributing_thenWinningsAndRefundCombine() {
         Player a = player("a", HandRank.FLUSH);
-        Player b = player("b", HandRank.FLUSH);
-        Player c = player("c", HandRank.FLUSH);
+        Player b = player("b", HandRank.ONE_PAIR, PAIR_TWOS_HAND);
+        Player c = player("c", HandRank.ONE_PAIR, PAIR_ACES_HAND);
         PotAllocations pots = new PotAllocations(List.of(
-                new PotAllocation(91, List.of(a, b, c)),
+                new PotAllocation(90, List.of(a, b, c)),
                 new PotAllocation(40, List.of(b, c))), Map.of("c", 12));
 
         Distribution d = ShowdownResolver.distribute(pots, List.of(a, b, c), seating("a", "a", "b", "c"), true);
 
-        assertThat(d.payout().winners()).containsExactlyInAnyOrder("a", "b", "c");
-        assertThat(d.payout().potWinnings()).isEqualTo(Map.of("a", 30, "b", 51, "c", 50));
+        assertThat(d.payout().winners()).containsExactlyInAnyOrder("a", "c");
+        assertThat(d.payout().potWinnings()).isEqualTo(Map.of("a", 90, "c", 40));
         assertThat(d.payout().refunds()).isEqualTo(Map.of("c", 12));
-        assertThat(chips(d, "c")).isEqualTo(62);
+        assertThat(chips(d, "a")).isEqualTo(90);
+        assertThat(chips(d, "b")).isZero();
+        assertThat(chips(d, "c")).isEqualTo(52);
         assertThat(d.payout().remainder()).isZero();
     }
 
